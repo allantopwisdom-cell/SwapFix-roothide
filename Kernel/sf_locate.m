@@ -186,7 +186,7 @@ static BOOL sf_match_triple(uint64_t hi, uint64_t b, uint64_t c)
 
 - (NSDictionary<NSString *, NSMutableArray<NSNumber *> *> *)findStrings:(NSArray<NSString *> *)names
 {
-    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *found = [NSMutableDictionary dictionary];
     for (NSString *n in names) found[n] = [NSMutableArray array];
     uint64_t cva = 0, csz = 0;
     if ([_kernel sectionNamed:@"__cstring" inSegment:@"__TEXT" va:&cva size:&csz] && csz) {
