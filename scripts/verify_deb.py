@@ -56,6 +56,7 @@ def main():
 
     data = untar(run('dpkg-deb', '--fsys-tarfile', path))
     names = set(n.lstrip('./') for n in data)
+    data_norm = {k.lstrip('./'): v for k, v in data.items()}
     expect = {
         'usr/local/bin/swapfixd',
         'Library/PreferenceBundles/SwapFix.bundle/SwapFix',
@@ -68,11 +69,13 @@ def main():
     for m in ('postinst', 'prerm'):
         assert m in control_norm, 'missing maintainer script: ' + m + ' (control members: %s)' % sorted(control_norm)
 
-    daemon = data.get('usr/local/bin/swapfixd')
+    daemon = data_norm.get('usr/local/bin/swapfixd')
+    assert daemon is not None, 'missing binary payload: swapfixd'
     slices = macho_slices(daemon)
     assert (0x100000C, 2) in slices, 'swapfixd must contain arm64e slice: %r' % slices
     assert (0x100000C, 0) in slices, 'swapfixd must contain arm64 slice: %r' % slices
-    bundle = data.get('Library/PreferenceBundles/SwapFix.bundle/SwapFix')
+    bundle = data_norm.get('Library/PreferenceBundles/SwapFix.bundle/SwapFix')
+    assert bundle is not None, 'missing binary payload: prefs bundle'
     assert (0x100000C, 2) in macho_slices(bundle), 'bundle must contain arm64e slice'
     print('payload OK:', len(names), 'files; slices:', slices)
     print('VERIFY PASS:', path)
