@@ -131,7 +131,6 @@ static double SFCapacity(void)
         NSMutableArray *specs = [NSMutableArray array];
         [specs addObject:[PSSpecifier emptyGroupSpecifier]];
 
-        double current = SFCapacity();
         NSArray *values = @[@0.5, @1.0, @1.5, @2.0, @3.0, @4.0];
         for (NSNumber *v in values) {
             PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:

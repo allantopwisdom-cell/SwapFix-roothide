@@ -478,8 +478,7 @@ int main(int argc, char *argv[])
                 if (m && ![m isEqualToDate:prefsMTime]) {
                     prefsMTime = m;
                     SFLog(@"配置变化，重新应用");
-                    int subRC = 0;
-                    RunApply(NO, &subRC);
+                    RunApply(NO, NULL);
                 }
 
                 time_t now = time(NULL);
