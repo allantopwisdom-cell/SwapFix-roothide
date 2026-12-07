@@ -61,7 +61,8 @@ jobs:
           set -euo pipefail
           DEB=$(ls packages/roothide/*.deb)
           dpkg-deb --fsys-tarfile "$DEB" | gzip -n > packages/roothide/payload.tar.gz
-          shasum -a 256 "$DEB" packages/roothide/payload.tar.gz > packages/roothide/SHA256SUMS.txt
+          dpkg-deb --ctrl-tarfile "$DEB" | gzip -n > packages/roothide/control.tar.gz
+          shasum -a 256 "$DEB" packages/roothide/payload.tar.gz packages/roothide/control.tar.gz > packages/roothide/SHA256SUMS.txt
       - name: 上传交付工件
         uses: actions/upload-artifact@v4
         with:
@@ -69,5 +70,6 @@ jobs:
           path: |
             packages/roothide/*.deb
             packages/roothide/payload.tar.gz
+            packages/roothide/control.tar.gz
             packages/roothide/SHA256SUMS.txt
           if-no-files-found: error
