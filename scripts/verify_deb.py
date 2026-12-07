@@ -27,14 +27,17 @@ def untar(blob):
 
 
 def macho_slices(blob):
+    if len(blob) < 4:
+        raise AssertionError('not a Mach-O (too short)')
     magic = struct.unpack('<I', blob[:4])[0]
-    if magic == 0xCAFEBABE:  # FAT
+    if magic == 0xBEBAFECA:  # FAT: 文件字节序 CA FE BA BE，小端读为 BE BA FE CA
         n = struct.unpack('>I', blob[4:8])[0]
-        return [(struct.unpack('<I', blob[8 + i * 20:12 + i * 20])[0],
-                 struct.unpack('<I', blob[12 + i * 20:16 + i * 20])[0]) for i in range(n)]
-    if magic == 0xFEEDFACF:  # thin
+        # fat_arch 各字段均为大端序
+        return [(struct.unpack('>I', blob[8 + i * 20:12 + i * 20])[0],
+                 struct.unpack('>I', blob[12 + i * 20:16 + i * 20])[0] & 0xFFFFFF) for i in range(n)]
+    if magic == 0xFEEDFACF:  # thin MH_MAGIC_64（小端）
         return [(struct.unpack('<I', blob[4:8])[0], struct.unpack('<I', blob[8:12])[0] & 0xFFFFFF)]
-    raise AssertionError('not a Mach-O')
+    raise AssertionError('not a Mach-O (magic 0x%x)' % magic)
 
 
 def main():
