@@ -1,0 +1,19 @@
+#!/bin/sh
+# SwapFix roothide port prerm — 卸载前停掉守护进程（rootHide 路径）
+set -u
+FAILED=0
+LAUNCHCTL=""
+for c in /var/jb/usr/bin/launchctl /bin/launchctl /usr/bin/launchctl; do
+  if [ -x "$c" ]; then LAUNCHCTL="$c"; break; fi
+done
+if [ -n "$LAUNCHCTL" ]; then
+  if ! "$LAUNCHCTL" bootout system/com.gavin.swapfixd 2>/dev/null; then
+    # 服务已不存在也走这里；有服务却卸载失败才需要提示
+    "$LAUNCHCTL" print system/com.gavin.swapfixd >/dev/null 2>&1 && {
+      echo "SwapFix 警告：bootout 失败，守护进程可能仍在运行" >&2
+      FAILED=1
+    } || true
+  fi
+fi
+echo "注意：已建立的 swapfile 与已改写的内核参数需要重启手机才会还原。"
+exit $FAILED

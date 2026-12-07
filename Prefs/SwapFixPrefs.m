@@ -1,0 +1,272 @@
+//
+//  SwapFixPrefs.m
+//  SwapFix roothide port — 设置面板
+//
+//  与原作者面板结构一致：主面板（Root.plist）+ 容量选择 + 保护 App 选择。
+//  PSListController / PSSpecifier 等符号由 Preferences 进程在运行时提供
+//  （编译时 -undefined,dynamic_lookup，与原版做法相同）。
+//
+
+#import <UIKit/UIKit.h>
+
+@interface PSListController : UIViewController {
+@protected
+    NSArray *_specifiers;   // Preferences 进程运行时实例变量；此处声明使子类可直接使用
+}
+- (id)specifiers;
+- (id)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
+- (id)specifierForID:(NSString *)id;
+- (void)reloadSpecifier:(id)specifier animated:(BOOL)animated;
+- (void)reloadSpecifiers;
+@end
+
+@interface PSSpecifier : NSObject
++ (id)preferenceSpecifierNamed:(NSString *)name
+                        target:(id)target
+                           set:(SEL)set
+                           get:(SEL)get
+                        detail:(Class)detail
+                          cell:(int)cell
+                          edit:(Class)edit;
++ (id)emptyGroupSpecifier;
+@property (nonatomic, retain) NSDictionary *properties;
+@property (nonatomic, copy) NSString *identifier;
+@property (nonatomic, retain) NSString *name;
+- (void)setProperty:(id)property forKey:(NSString *)key;
+- (id)propertyForKey:(NSString *)key;
+@end
+
+// —— 私有 API：已安装应用列表（jailbreak 环境可用）——
+@interface LSApplicationProxy : NSObject
+- (NSString *)applicationIdentifier;
+- (NSString *)localizedName;
+- (BOOL)isSystemApplication;
+@end
+@interface LSApplicationWorkspace : NSObject
++ (id)defaultWorkspace;
+- (NSArray *)allInstalledApplications;
+@end
+
+#define PSLinkCellCell 1
+#define PSGroupCellCell 0
+
+static NSString *SF_PREFS_PATH = @"/var/mobile/Library/Preferences/com.gavin.swapfix.plist";
+
+static NSDictionary *SFPrefs(void)
+{
+    return [NSDictionary dictionaryWithContentsOfFile:SF_PREFS_PATH] ?: @{};
+}
+
+static double SFCapacity(void)
+{
+    double gb = [SFPrefs()[@"swap_gb"] doubleValue];
+    return gb > 0 ? gb : 2.0;
+}
+
+#pragma mark - 主面板
+
+@interface SwapFixController : PSListController
+- (NSString *)capacityValue:(PSSpecifier *)specifier;
+- (NSString *)statusFooter:(PSSpecifier *)specifier;
+@end
+
+@implementation SwapFixController
+- (id)specifiers
+{
+    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    return _specifiers;
+}
+- (NSString *)capacityValue:(PSSpecifier *)specifier
+{
+    (void)specifier;
+    double gb = SFCapacity();
+    if (gb == (int)gb) return [NSString stringWithFormat:@"%d GB", (int)gb];
+    return [NSString stringWithFormat:@"%.1f GB", gb];
+}
+- (NSString *)statusFooter:(PSSpecifier *)specifier
+{
+    (void)specifier;
+    // 与 daemon 写状态文件同路径（rootHide 下 /var/mobile 已重定向到 jbroot）
+    NSString *path = @"/var/mobile/Library/Preferences/swapfix.status.json";
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if (!d.length) return @"尚未运行过探测。请在新终端执行 /var/jb/usr/local/bin/swapfixd --probe。";
+    NSDictionary *s = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    if (![s isKindOfClass:[NSDictionary class]]) return @"状态文件无法解析，请查看 swapfixd.log。";
+    NSString *mode = [s[@"mode"] isKindOfClass:[NSString class]] ? s[@"mode"] : @"?";
+    NSArray *applied = [s[@"applied"] isKindOfClass:[NSArray class]] ? s[@"applied"] : @[];
+    NSArray *skipped = [s[@"skipped"] isKindOfClass:[NSArray class]] ? s[@"skipped"] : @[];
+    NSArray *errors = [s[@"errors"] isKindOfClass:[NSArray class]] ? s[@"errors"] : @[];
+    NSString *device = [s[@"device"] isKindOfClass:[NSString class]] ? s[@"device"] : @"?";
+    NSString *os = [s[@"osversion"] isKindOfClass:[NSString class]] ? s[@"osversion"] : @"?";
+    NSMutableString *out = [NSMutableString stringWithFormat:
+        @"设备 %@ / %@｜最近模式：%@｜成功 %lu｜跳过 %lu｜错误 %lu",
+        device, os, mode, (unsigned long)applied.count, (unsigned long)skipped.count, (unsigned long)errors.count];
+    if (errors.count) {
+        [out appendString:@"\n最近错误："];
+        NSArray *recent = errors.count > 3 ? [errors subarrayWithRange:NSMakeRange(0, 3)] : errors;
+        for (NSString *e in recent) {
+            if ([e isKindOfClass:[NSString class]]) [out appendFormat:@"\n· %@", e];
+        }
+    }
+    return out;
+}
+- (void)viewWillAppear:(BOOL)animated
+{
+    [super viewWillAppear:animated];
+    [self reloadSpecifiers];   // 从子页返回时刷新容量/状态显示
+}
+@end
+
+#pragma mark - 容量选择
+
+@interface SwapFixCapacityPicker : PSListController
+- (NSNumber *)checkedForCapacity:(PSSpecifier *)specifier;
+- (void)setCapacity:(PSSpecifier *)specifier;
+@end
+
+@implementation SwapFixCapacityPicker
+- (id)specifiers
+{
+    if (!_specifiers) {
+        NSMutableArray *specs = [NSMutableArray array];
+        [specs addObject:[PSSpecifier emptyGroupSpecifier]];
+
+        double current = SFCapacity();
+        NSArray *values = @[@0.5, @1.0, @1.5, @2.0, @3.0, @4.0];
+        for (NSNumber *v in values) {
+            PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:
+                              [NSString stringWithFormat:@"%@ GB", v]
+                              target:self set:@selector(setCapacity:) get:@selector(checkedForCapacity:)
+                              detail:Nil cell:PSLinkCellCell edit:Nil];
+            [s setProperty:v forKey:@"sf_capacity"];
+            [s setProperty:[NSString stringWithFormat:@"cap_%@", v] forKey:@"identifier"];
+            [specs addObject:s];
+        }
+
+        PSSpecifier *group = [PSSpecifier emptyGroupSpecifier];
+        [group setProperty:@"容量越大后台越能扛。缩容需要重启手机才生效。" forKey:@"footerText"];
+        [specs addObject:group];
+
+        _specifiers = specs;
+    }
+    return _specifiers;
+}
+- (NSNumber *)checkedForCapacity:(PSSpecifier *)specifier
+{
+    double cap = [[specifier propertyForKey:@"sf_capacity"] doubleValue];
+    return @(fabs(SFCapacity() - cap) < 0.01);
+}
+- (void)setCapacity:(PSSpecifier *)specifier
+{
+    double cap = [[specifier propertyForKey:@"sf_capacity"] doubleValue];
+    NSMutableDictionary *d = [SFPrefs() mutableCopy];
+    d[@"swap_gb"] = @(cap);
+    [d writeToFile:SF_PREFS_PATH atomically:YES];
+    [self reloadSpecifiers];
+}
+@end
+
+#pragma mark - 保护 App 选择
+
+@interface SwapFixAppPicker : PSListController
+- (NSNumber *)checkedForApp:(PSSpecifier *)specifier;
+- (void)toggleApp:(PSSpecifier *)specifier;
+@end
+
+@implementation SwapFixAppPicker
+
+static NSArray *SFInstalledApps(void)
+{
+    NSMutableArray *out = [NSMutableArray array];
+    @try {
+        id ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
+        NSArray *apps = [ws allInstalledApplications];
+        for (id proxy in apps) {
+            NSString *bid = [proxy applicationIdentifier];
+            NSString *name = [proxy localizedName];
+            BOOL system = [proxy isSystemApplication];
+            if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
+                [out addObject:@{@"bid": bid,
+                                 @"name": [name isKindOfClass:[NSString class]] && name.length ? name : bid,
+                                 @"system": @(system)}];
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    if (out.count == 0) {
+        // 兜底：扫应用目录
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray *roots = @[@"/Applications", @"/var/containers/Bundle/Application"];
+        for (NSString *root in roots) {
+            NSArray *subs = [fm contentsOfDirectoryAtPath:root error:nil] ?: @[];
+            for (NSString *sub in subs) {
+                NSString *dir = [root stringByAppendingPathComponent:sub];
+                BOOL isDir = NO;
+                if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) continue;
+                NSArray *apps = [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[];
+                for (NSString *a in apps) {
+                    if (![a hasSuffix:@".app"]) continue;
+                    NSString *appDir = [dir stringByAppendingPathComponent:a];
+                    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                                          [appDir stringByAppendingPathComponent:@"Info.plist"]];
+                    NSString *bid = info[@"CFBundleIdentifier"];
+                    if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
+                        NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: bid;
+                        [out addObject:@{@"bid": bid, @"name": name,
+                                         @"system": @([root hasPrefix:@"/Applications"])}];
+                    }
+                }
+            }
+        }
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] compare:b[@"name"] options:NSCaseInsensitiveSearch];
+    }];
+    return out;
+}
+
+- (id)specifiers
+{
+    if (!_specifiers) {
+        NSMutableArray *specs = [NSMutableArray array];
+        PSSpecifier *group = [PSSpecifier emptyGroupSpecifier];
+        [group setProperty:@"勾选后，App 在后台的 Jetsam 档位会抬到 95；内存紧张时系统优先清理未勾选的 App。"
+                    forKey:@"footerText"];
+        [specs addObject:group];
+
+        for (NSDictionary *app in SFInstalledApps()) {
+            PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:app[@"name"]
+                              target:self set:@selector(toggleApp:) get:@selector(checkedForApp:)
+                              detail:Nil cell:PSLinkCellCell edit:Nil];
+            [s setProperty:app[@"bid"] forKey:@"sf_bid"];
+            [s setProperty:[@"app_" stringByAppendingString:app[@"bid"]] forKey:@"identifier"];
+            [specs addObject:s];
+        }
+        _specifiers = specs;
+    }
+    return _specifiers;
+}
+
+- (NSArray *)protectedBids
+{
+    id arr = SFPrefs()[@"protect_bids"];
+    return [arr isKindOfClass:[NSArray class]] ? arr : @[];
+}
+
+- (NSNumber *)checkedForApp:(PSSpecifier *)specifier
+{
+    NSString *bid = [specifier propertyForKey:@"sf_bid"];
+    return @([[self protectedBids] containsObject:bid]);
+}
+
+- (void)toggleApp:(PSSpecifier *)specifier
+{
+    NSString *bid = [specifier propertyForKey:@"sf_bid"];
+    NSMutableArray *bids = [[self protectedBids] mutableCopy];
+    if ([bids containsObject:bid]) [bids removeObject:bid];
+    else [bids addObject:bid];
+    NSMutableDictionary *d = [SFPrefs() mutableCopy];
+    d[@"protect_bids"] = bids;
+    [d writeToFile:SF_PREFS_PATH atomically:YES];
+    [self reloadSpecifier:specifier animated:YES];
+}
+@end

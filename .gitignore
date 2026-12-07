@@ -1,0 +1,5 @@
+packages/
+.theos/
+build-ondevice/
+*.deb
+.DS_Store

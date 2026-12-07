@@ -1,0 +1,25 @@
+#!/bin/sh
+# SwapFix roothide port postinst — 安装后加载/重启守护进程（rootHide 路径）
+set -u
+FAILED=0
+LAUNCHCTL=""
+for c in /var/jb/usr/bin/launchctl /bin/launchctl /usr/bin/launchctl; do
+  if [ -x "$c" ]; then LAUNCHCTL="$c"; break; fi
+done
+if [ -z "$LAUNCHCTL" ]; then
+  echo "SwapFix 警告：找不到 launchctl，守护进程未加载（可稍后手动 bootstrap）" >&2
+  FAILED=1
+else
+  # 服务可能本就不存在：bootout 失败不致命
+  "$LAUNCHCTL" bootout system/com.gavin.swapfixd 2>/dev/null || true
+  if ! "$LAUNCHCTL" bootstrap system /var/jb/Library/LaunchDaemons/com.gavin.swapfixd.plist 2>/dev/null; then
+    echo "SwapFix 警告：launchd bootstrap 失败（守护进程未加载）" >&2
+    FAILED=1
+  else
+    "$LAUNCHCTL" kickstart -k system/com.gavin.swapfixd 2>/dev/null || true
+  fi
+fi
+echo "SwapFix 已安装。默认只探测不写内核；确认报告后执行："
+echo "  /var/jb/usr/local/bin/swapfixd --probe   （只读探测）"
+echo "  /var/jb/usr/local/bin/swapfixd --enable  （确认后启用写入）"
+exit $FAILED

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""校验最终 deb：ar 成员、control 关键字段、载荷清单、Mach-O 切片。
+
+用 dpkg-deb --ctrl-tarfile / --fsys-tarfile 提取（与 data 压缩格式无关，
+本构建使用 xz），避免手工解 ar/xz。要求 macOS runner 已 brew install dpkg。
+"""
+import io
+import sys
+import struct
+import tarfile
+import subprocess
+
+
+def run(*args):
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+    assert p.returncode == 0, '%s failed: %s' % (args[0], p.stderr.decode(errors='replace'))
+    return p.stdout
+
+
+def untar(blob):
+    entries = {}
+    with tarfile.open(fileobj=io.BytesIO(blob), mode='r:') as t:
+        for m in t.getmembers():
+            f = t.extractfile(m)
+            entries[m.name] = f.read() if f else b''
+    return entries
+
+
+def macho_slices(blob):
+    magic = struct.unpack('<I', blob[:4])[0]
+    if magic == 0xCAFEBABE:  # FAT
+        n = struct.unpack('>I', blob[4:8])[0]
+        return [(struct.unpack('<I', blob[8 + i * 20:12 + i * 20])[0],
+                 struct.unpack('<I', blob[12 + i * 20:16 + i * 20])[0]) for i in range(n)]
+    if magic == 0xFEEDFACF:  # thin
+        return [(struct.unpack('<I', blob[4:8])[0], struct.unpack('<I', blob[8:12])[0] & 0xFFFFFF)]
+    raise AssertionError('not a Mach-O')
+
+
+def main():
+    path = sys.argv[1]
+    control = untar(run('dpkg-deb', '--ctrl-tarfile', path))
+    ctrl = control.get('./control') or control.get('control')
+    assert ctrl, 'no control file'
+    text = ctrl.decode('utf-8', 'replace')
+    fields = {}
+    for line in text.splitlines():
+        if ': ' in line:
+            k, v = line.split(': ', 1)
+            fields[k] = v.strip()
+    assert fields.get('Package') == 'com.gavin.swapfix', fields.get('Package')
+    assert fields.get('Architecture') == 'iphoneos-arm64e', fields.get('Architecture')
+    assert 'preferenceloader' in fields.get('Depends', ''), fields.get('Depends')
+    print('control OK:', fields.get('Package'), fields.get('Version'))
+
+    data = untar(run('dpkg-deb', '--fsys-tarfile', path))
+    names = set(n.lstrip('./') for n in data)
+    expect = {
+        'usr/local/bin/swapfixd',
+        'Library/PreferenceBundles/SwapFix.bundle/SwapFix',
+        'Library/PreferenceBundles/SwapFix.bundle/Info.plist',
+        'Library/PreferenceLoader/Preferences/SwapFix.plist',
+        'Library/LaunchDaemons/com.gavin.swapfixd.plist',
+    }
+    for e in expect:
+        assert e in names, 'missing payload: ' + e
+    for m in ('postinst', 'prerm'):
+        assert m in control, 'missing maintainer script: ' + m
+
+    daemon = data.get('usr/local/bin/swapfixd')
+    slices = macho_slices(daemon)
+    assert (0x100000C, 2) in slices, 'swapfixd must contain arm64e slice: %r' % slices
+    assert (0x100000C, 0) in slices, 'swapfixd must contain arm64 slice: %r' % slices
+    bundle = data.get('Library/PreferenceBundles/SwapFix.bundle/SwapFix')
+    assert (0x100000C, 2) in macho_slices(bundle), 'bundle must contain arm64e slice'
+    print('payload OK:', len(names), 'files; slices:', slices)
+    print('VERIFY PASS:', path)
+
+
+if __name__ == '__main__':
+    main()

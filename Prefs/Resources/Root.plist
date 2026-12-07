@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>roothide 移植版：内核参数每次启动动态定位并交叉校验，校验通过才写。安装后请先在新终端执行 /var/jb/usr/local/bin/swapfixd --probe 查看只读报告，确认无误后再打开「启用内核写入」。</string>
+			<key>label</key>
+			<string>安全提示</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>尚未运行过探测。请在新终端执行 /var/jb/usr/local/bin/swapfixd --probe。</string>
+			<key>get</key>
+			<string>statusFooter:</string>
+			<key>key</key>
+			<string>statusFooter</string>
+			<key>label</key>
+			<string>运行状态</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>key</key>
+			<string>enable_apply</string>
+			<key>label</key>
+			<string>启用内核写入（先跑过 --probe 再开）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>虚拟内存</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SwapFixCapacityPicker</string>
+			<key>get</key>
+			<string>capacityValue:</string>
+			<key>label</key>
+			<string>swap 容量</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>swap_all_apps</string>
+			<key>label</key>
+			<string>iPad 式整 App 换出</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>key</key>
+			<string>patch_vm_config</string>
+			<key>label</key>
+			<string>实验：写入 vm_config.freezer_swap_is_active（默认关）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>SwapFixAppPicker</string>
+			<key>label</key>
+			<string>选择保护 App</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>保护 App → Jetsam 档位 95；其他 App → 20/30/40，内存压力下 freezer 档位 75。95 只防 freezer/jetsam，不阻止普通页级 swap。</string>
+			<key>label</key>
+			<string>后台保护</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>SwapFix</string>
+</dict>
+</plist>

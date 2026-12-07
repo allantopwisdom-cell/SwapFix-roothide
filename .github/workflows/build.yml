@@ -1,0 +1,71 @@
+name: Build SwapFix roothide
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: swapfix-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+  THEOS: ${{ github.workspace }}/theos-roothide
+  SDK_SOURCE: ${{ github.workspace }}/sdk-source
+  THEOS_REVISION: 958fea4f779943505b15b93c88bb4db8d97b346d
+  SDK_REVISION: 0222fd5413cf4b9af096f37b4621afa2688572f7
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # 使用镜像预装 Xcode（省去 3.4GB 下载）；iPhoneOS16.5.sdk 由 theos/sdks 提供，
+      # theos 交叉编译与宿主架构无关，arm64 宿主即可。
+      - uses: actions/checkout@v4
+        with:
+          repository: roothide/theos
+          ref: ${{ env.THEOS_REVISION }}
+          path: theos-roothide
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: theos/sdks
+          ref: ${{ env.SDK_REVISION }}
+          path: sdk-source
+          sparse-checkout: iPhoneOS16.5.sdk
+          persist-credentials: false
+      - name: 安装构建依赖并固定 SDK
+        run: |
+          set -euo pipefail
+          brew install ldid dpkg xz
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          test ! -d "$THEOS/sdks/iPhoneOS16.5.sdk"
+          mkdir -p "$THEOS/sdks"
+          cp -R "$SDK_SOURCE/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+      - name: 真实 Theos 编译 RootHide 双切片
+        run: sh build.sh roothide
+      - name: 校验 deb 结构（control/载荷/Mach-O 切片）
+        run: python3 scripts/verify_deb.py packages/roothide/*.deb
+      - name: 生成可离线核验的 gzip 载荷镜像与校验清单
+        run: |
+          set -euo pipefail
+          DEB=$(ls packages/roothide/*.deb)
+          dpkg-deb --fsys-tarfile "$DEB" | gzip -n > packages/roothide/payload.tar.gz
+          shasum -a 256 "$DEB" packages/roothide/payload.tar.gz > packages/roothide/SHA256SUMS.txt
+      - name: 上传交付工件
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-roothide
+          path: |
+            packages/roothide/*.deb
+            packages/roothide/payload.tar.gz
+            packages/roothide/SHA256SUMS.txt
+          if-no-files-found: error
