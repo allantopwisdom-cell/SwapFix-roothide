@@ -40,6 +40,7 @@ def macho_slices(blob):
 def main():
     path = sys.argv[1]
     control = untar(run('dpkg-deb', '--ctrl-tarfile', path))
+    control_norm = {k.lstrip('./'): v for k, v in control.items()}
     ctrl = control.get('./control') or control.get('control')
     assert ctrl, 'no control file'
     text = ctrl.decode('utf-8', 'replace')
@@ -65,7 +66,7 @@ def main():
     for e in expect:
         assert e in names, 'missing payload: ' + e
     for m in ('postinst', 'prerm'):
-        assert m in control, 'missing maintainer script: ' + m
+        assert m in control_norm, 'missing maintainer script: ' + m + ' (control members: %s)' % sorted(control_norm)
 
     daemon = data.get('usr/local/bin/swapfixd')
     slices = macho_slices(daemon)
