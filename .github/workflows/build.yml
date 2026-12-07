@@ -19,7 +19,9 @@ env:
   SDK_REVISION: 0222fd5413cf4b9af096f37b4621afa2688572f7
 jobs:
   build:
-    runs-on: macos-15
+    # macos-15(arm64) 在免费额度上排队超时（2026-12-08 实测 job 未被获取）；
+    # macos-15-intel 容量充足（同方案同钉版的 AbyssSwapFix 亦用此标签）。
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
