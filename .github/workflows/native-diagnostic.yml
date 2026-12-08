@@ -1,0 +1,62 @@
+name: Native SwapFix phase 1
+on:
+  push:
+    branches: [native-py1-baseline]
+    paths:
+      - 'native-diagnostic/**'
+      - '.github/workflows/native-diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+  THEOS: ${{ github.workspace }}/theos-roothide
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native host self-tests
+        run: |
+          clang -fobjc-arc -framework Foundation -framework CoreFoundation native-diagnostic/main.m -o "$RUNNER_TEMP/native-probe"
+          "$RUNNER_TEMP/native-probe" --self-test
+      - uses: actions/checkout@v4
+        with:
+          repository: roothide/theos
+          ref: 958fea4f779943505b15b93c88bb4db8d97b346d
+          path: theos-roothide
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: theos/sdks
+          ref: 0222fd5413cf4b9af096f37b4621afa2688572f7
+          path: sdk-source
+          sparse-checkout: iPhoneOS16.5.sdk
+          persist-credentials: false
+      - name: Build tool dependencies
+        run: |
+          brew install ldid dpkg xz
+          mkdir -p "$THEOS/sdks"
+          cp -R sdk-source/iPhoneOS16.5.sdk "$THEOS/sdks/"
+      - name: Compile and package native diagnostic
+        run: |
+          cd native-diagnostic
+          make package FINALPACKAGE=1 DEBUG=0
+      - name: Verify package and checksums
+        run: |
+          cd native-diagnostic
+          python3 verify.py packages/*.deb
+          cd packages
+          shasum -a 256 *.deb > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-diagnostic
+          path: |
+            native-diagnostic/packages/*.deb
+            native-diagnostic/packages/SHA256SUMS.txt
+          if-no-files-found: error
