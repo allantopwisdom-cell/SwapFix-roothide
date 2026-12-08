@@ -93,9 +93,44 @@ static int RunPersistent(BOOL injectFailure) {
     if (!out || fwrite(out.bytes,1,out.length,stdout)!=out.length || fputc('\n',stdout)==EOF || fflush(stdout)!=0) return 1;
     return cleaned && lastMatches ? rc : 1;
 }
+/* Inspect a prior synthetic checkpoint in a separate host process.
+   No paths accepted and no active policy restored. */
+static BOOL Counter(id v) {
+    if (![v isKindOfClass:NSNumber.class] || IsBool(v)) return NO;
+    double n=[v doubleValue];
+    return isfinite(n) && n>=0 && n<=103 && floor(n)==n;
+}
+static int InspectCheckpoint(void) {
+    unsigned char buffer[2049];
+    size_t n=fread(buffer,1,sizeof buffer,stdin);
+    if (ferror(stdin) || n==0 || n>=sizeof buffer) return 2;
+    NSData *data=[NSData dataWithBytes:buffer length:n];
+    id value=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![value isKindOfClass:NSDictionary.class]) return 2;
+    NSDictionary *p=value;
+    NSSet *keys=[NSSet setWithArray:@[@"state",@"sequence",@"consecutiveFailures",@"reason",
+      @"configurationRevision",@"configurationChanges",@"synthetic",@"policyApplied",@"automaticService"]];
+    if (![[NSSet setWithArray:p.allKeys] isEqual:keys] ||
+        !IsBool(p[@"synthetic"]) || ![p[@"synthetic"] boolValue] ||
+        !IsBool(p[@"policyApplied"]) || [p[@"policyApplied"] boolValue] ||
+        !IsBool(p[@"automaticService"]) || [p[@"automaticService"] boolValue] ||
+        ![p[@"state"] isEqual:@"stopped"] ||
+        ![@[@"requested",@"eof",@"signal",@"unresolved_failure",@"no_valid_sample",@"sample_limit",@"fixture_deadline",@"invalid_event",@"input_error",@"clock_error"] containsObject:p[@"reason"]]) return 2;
+    for (NSString *key in @[@"sequence",@"consecutiveFailures",@"configurationRevision",@"configurationChanges"])
+        if (!Counter(p[key])) return 2;
+    NSUInteger rev=[p[@"configurationRevision"] unsignedIntegerValue];
+    NSUInteger changes=[p[@"configurationChanges"] unsignedIntegerValue];
+    if ((rev ? rev-1 : 0)!=changes || rev>100 || [p[@"sequence"] unsignedIntegerValue]<rev+1) return 2;
+    NSDictionary *r=@{@"priorCheckpointVerified":@YES,@"priorRevision":@(rev),@"priorChanges":@(changes),
+        @"priorState":@"stopped",@"activeStateRestored":@NO,@"policyApplied":@NO,@"synthetic":@YES};
+    NSData *out=[NSJSONSerialization dataWithJSONObject:r options:0 error:NULL];
+    if (!out || fwrite(out.bytes,1,out.length,stdout)!=out.length || fputc('\n',stdout)==EOF || fflush(stdout)!=0) return 1;
+    return 0;
+}
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc!=2) return 2;
+        if (!strcmp(argv[1],"--inspect-checkpoint")) return InspectCheckpoint();
         if (!strcmp(argv[1],"--simulate-plist-state")) return RunPersistent(NO);
         if (!strcmp(argv[1],"--simulate-plist-state-failure")) return RunPersistent(YES);
         if (strcmp(argv[1],"--simulate-plist")!=0) return 2;

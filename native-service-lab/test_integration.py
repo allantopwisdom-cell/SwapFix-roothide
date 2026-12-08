@@ -133,5 +133,30 @@ class Integration(unittest.TestCase):
         self.assertTrue(s["lastStateVerified"] and s["temporaryDirectoryRemoved"] and s["injectedFailure"])
         self.assertEqual(rows[-2]["state"],"ready")
 
+    def test_checkpoint_across_processes(self):
+        r = self.run_case(prefs()+prefs("3")+"stop\n")
+        with tempfile.TemporaryDirectory() as root:
+            file=pathlib.Path(root)/"checkpoint.json"
+            file.write_text(json.dumps(r[-1]))
+            p=subprocess.run([BIN,"--inspect-checkpoint"],input=file.read_text(),text=True,capture_output=True,timeout=5)
+            self.assertEqual(p.returncode,0,p.stderr)
+            v=json.loads(p.stdout)
+            self.assertTrue(v["priorCheckpointVerified"])
+            self.assertEqual(v["priorRevision"],2)
+            self.assertFalse(v["activeStateRestored"] or v["policyApplied"])
+            fresh=self.run_case(prefs()+"stop\n")
+            self.assertEqual(fresh[-1]["configurationRevision"],1)
+
+    def test_checkpoint_invalid(self):
+        r=self.run_case(prefs()+"stop\n")[-1]
+        for payload in (dict(r, policyApplied=True),dict(r, sequence=True),dict(r, configurationChanges=3),dict(r,state="ready"),{}):
+            p=subprocess.run([BIN,"--inspect-checkpoint"],input=json.dumps(payload),text=True,capture_output=True,timeout=5)
+            self.assertEqual(p.returncode,2)
+
+    def test_sink_failure_diagnostic(self):
+        p=subprocess.run([BIN,"--simulate-plist-state-failure"],input=prefs()+prefs("3")+"stop\n",text=True,capture_output=True,timeout=5)
+        self.assertEqual(p.returncode,1)
+        self.assertIn("status_sink_failed sequence=2",p.stderr)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
