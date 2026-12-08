@@ -12,7 +12,7 @@ with archive('--ctrl-tarfile') as t:
 with archive('--fsys-tarfile') as t:
     files=[m for m in t if m.isfile()]
     assert len(files)==1, [m.name for m in files]
-    assert files[0].name.endswith('/usr/local/bin/swapfix-native-probe'),files[0].name
+    assert files[0].name.removeprefix('./') == 'usr/local/bin/swapfix-native-probe',files[0].name
     assert files[0].mode & 0o111
     b=t.extractfile(files[0]).read()
     assert b[:4]==bytes.fromhex('cafebabe')
