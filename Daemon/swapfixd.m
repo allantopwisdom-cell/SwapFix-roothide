@@ -117,10 +117,18 @@ static void SetupPaths(void)
     if (!gJbroot) {
         glob_t g;
         memset(&g, 0, sizeof(g));
-        if (glob("/var/containers/Bundle/Application/.jbroot-*", 0, NULL, &g) == 0 && g.gl_pathc > 0) {
-            gJbroot = [NSString stringWithUTF8String:g.gl_pathv[0]];
+        // 本机实测：roothide 3.0.13-30 的 jbroot 在 Shared/AppGroup（容器组布局），优先匹配
+        const char *pats[] = {
+            "/var/containers/Shared/AppGroup/.jbroot-*",
+            "/var/containers/Bundle/Application/.jbroot-*",
+        };
+        for (size_t i = 0; i < sizeof(pats) / sizeof(pats[0]) && !gJbroot; i++) {
+            memset(&g, 0, sizeof(g));
+            if (glob(pats[i], 0, NULL, &g) == 0 && g.gl_pathc > 0) {
+                gJbroot = [NSString stringWithUTF8String:g.gl_pathv[0]];
+            }
+            globfree(&g);
         }
-        globfree(&g);
     }
     if (!gJbroot) gJbroot = @"/var/jb";
 

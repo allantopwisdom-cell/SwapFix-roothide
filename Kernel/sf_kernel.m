@@ -64,6 +64,9 @@ static const uint32_t kLCFilesetEntry = 0x35 | 0x80000000;
     }
     NSMutableArray<NSString *> *globs = [NSMutableArray array];
     const char *pats[] = {
+        // 本机实测（2026-12-08）：roothide 3.0.13-30 的 jbroot 位于 Shared/AppGroup（容器组布局）
+        "/var/containers/Shared/AppGroup/.jbroot-*",
+        "/var/containers/Shared/AppGroup/jbroot-*",
         "/var/containers/Bundle/Application/.jbroot-*",
         "/var/containers/Bundle/Application/jbroot-*",
     };

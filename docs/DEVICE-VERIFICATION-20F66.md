@@ -7,6 +7,23 @@
 > 本仓库为同一算法的 native（Objective-C/theos）独立实现；安装后请先 `swapfixd --probe`
 > 复核报告，再 `--enable` 写入——这是本包自带的安全流程，每台设备每次启动都会重新定位。
 
+## 0. 本机身份复核（2026-12-08，NewTerm 实机输出）
+
+```
+uname -m                        → iPhone15,3
+sysctl -n kern.osversion        → 20F66
+sysctl -n hw.machine            → iPhone15,3
+ls -l /var/jb/basebin/libjailbreak.dylib → 存在（516,944B，root:wheel）
+ls -d /var/jb                   → /var/jb
+真实 jbroot：/var/containers/Shared/AppGroup/.jbroot-7BA6AD66970371F3
+```
+
+- 与目标契约（iPhone15,3 / 20F66 / Dopamine rootHide 3.0.13-30）完全一致 ✅
+- **适配修正**：本机 jbroot 位于 `Shared/AppGroup`（容器组布局），非 `Bundle/Application`。
+  v1.1.1 的 jbroot 探测（sf_kernel.m jbrootCandidates / swapfixd.m SetupPaths）已加入
+  `/var/containers/Shared/AppGroup/.jbroot-*` 优先匹配；`/var/jb` 别名仍在候选列表兜底。
+
+
 ## 1. 内核结构事实（20F66 实测，与 16.1.1/17.x 的差异）
 
 | 事实 | 实测值 | 备注 |

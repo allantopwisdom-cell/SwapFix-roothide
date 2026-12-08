@@ -1,6 +1,6 @@
 Package: com.gavin.swapfix
 Name: SwapFix（roothide 移植版）
-Version: 1.1.1
+Version: 1.1.2
 Architecture: iphoneos-arm64e
 Description: iPad 式整 App 换出（swap）+ freezer 参数调优 + 后台 App Jetsam 保护。运行时动态定位内核参数并用 sysctl 交叉校验，校验通过才写内核；支持 Dopamine/rootHide iOS 15-17。
 Maintainer: SwapFix port team

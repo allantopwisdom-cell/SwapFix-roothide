@@ -1,5 +1,14 @@
 # SwapFix roothide 移植版 — 变更记录
 
+## v1.1.2（2026-12-08）
+
+- 基于本机实测（2026-12-08，NewTerm）：确认 iPhone15,3 / 20F66 / libjailbreak 516,944B；
+- **jbroot 适配**：本机真实 jbroot 位于 `/var/containers/Shared/AppGroup/.jbroot-*`
+  （roothide 3.0.13-30 容器组布局），jbroot 候选探测增加 AppGroup 优先匹配
+  （sf_kernel.m jbrootCandidates / swapfixd.m SetupPaths），`/var/jb` 别名仍兜底；
+- 新增 docs/PARAM-CONTRACT-20F66.md（16 参数契约核对表）与 docs/REVERSE/ 逆向基线报告
+  （1.1.0-py1 全量逆向 + Mach-O UUID 指纹登记）。
+
 ## v1.1.1（2026-12-08）
 
 适配目标：**iPhone 14 Pro Max（iPhone15,3）/ iOS 16.5（20F66）/ Dopamine rootHide 3.0.13-30**。
