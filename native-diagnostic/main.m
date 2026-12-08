@@ -10,7 +10,7 @@
 #include <string.h>
 #include <stdio.h>
 
-static NSString * const Version = @"1.2.0~diag1.2";
+static NSString * const Version = @"1.2.0~diag2";
 static const NSUInteger Limit = 1024 * 1024;
 static BOOL IsBool(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
@@ -83,6 +83,8 @@ static NSDictionary *ReadFile(NSString *path) {
     close(fd);
     if (!ok) return @{@"path":path,@"available":@NO,@"error":@"read_failed_or_changed"};
     return @{@"path":path,@"available":@YES,@"identity":[NSString stringWithFormat:@"%llu:%llu",(unsigned long long)a.st_dev,(unsigned long long)a.st_ino],
+        @"revision":@{@"size":@(a.st_size),@"mtimeSeconds":@(a.st_mtimespec.tv_sec),
+                      @"mtimeNanoseconds":@(a.st_mtimespec.tv_nsec)},
         @"preferences":Parse(data)};
 }
 static NSString *ReadString(const char *key) {
@@ -186,6 +188,73 @@ static NSDictionary *Probe(void) {
     report[@"readiness"]=Readiness(report);
     return report;
 }
+// User-supplied screen values are a comparison, not automated UI inspection.
+static NSDictionary *CompareUI(NSDictionary *report, NSNumber *capacity, NSNumber *appCount) {
+    BOOL readable=ConfigurationReadable(report);
+    NSDictionary *p=report[@"selectedPreference"][@"preferences"];
+    BOOL cap=readable && [p[@"capacityGiB"] isEqualToNumber:capacity];
+    BOOL apps=readable && [p[@"protectedAppCount"] isEqualToNumber:appCount];
+    return @{@"source":@"user_reported_ui_values",@"expectedCapacityGiB":capacity,
+      @"expectedProtectedAppCount":appCount,@"configurationReadable":@(readable),
+      @"capacityMatches":@(cap),@"protectedAppCountMatches":@(apps),
+      @"reportedUIValuesMatch":@(cap && apps),@"automatedUIInspection":@NO,
+      @"policyVerified":@NO};
+}
+static NSNumber *ParseCount(NSString *value) {
+    if (!value.length || value.length>6) return nil;
+    NSUInteger n=0;
+    for (NSUInteger i=0;i<value.length;i++) {
+        unichar c=[value characterAtIndex:i];
+        if (c<'0'||c>'9') return nil;
+        n=n*10+(c-'0');
+    }
+    return @(n);
+}
+static NSDictionary *Observation(NSDictionary *report, NSDictionary *prior, NSUInteger index) {
+    BOOL ok=ConfigurationReadable(report);
+    NSDictionary *file=report[@"selectedPreference"] ?: @{};
+    NSDictionary *prefs=ok ? file[@"preferences"] : @{};
+    BOOL comparable=ok && [prior[@"configurationReadable"] boolValue];
+    BOOL summaryChanged=comparable && ![prior[@"preferences"] isEqual:prefs];
+    BOOL revisionChanged=comparable && (![prior[@"identity"] isEqual:file[@"identity"]] ||
+        ![prior[@"revision"] isEqual:file[@"revision"]]);
+    return @{@"sample":@(index),@"time":report[@"time"] ?: @0,
+      @"targetMatch":report[@"targetMatch"] ?: @NO,
+      @"configurationReadable":@(ok),@"preferencePathState":report[@"preferencePathState"] ?: @"unknown",
+      @"identity":file[@"identity"] ?: @"",@"revision":file[@"revision"] ?: @{},
+      @"preferences":prefs,@"comparableToPrior":@(comparable),
+      @"summaryChanged":@(summaryChanged),@"fileRevisionChanged":@(revisionChanged)};
+}
+static BOOL PrintJSON(NSDictionary *report, BOOL pretty) {
+    NSData *data=[NSJSONSerialization dataWithJSONObject:report options:pretty?NSJSONWritingPrettyPrinted:0 error:NULL];
+    return data && fwrite(data.bytes,1,data.length,stdout)==data.length &&
+        fputc('\n',stdout)!=EOF && fflush(stdout)==0;
+}
+static int Observe(void) {
+    NSDictionary *prior=nil;
+    NSUInteger readable=0,summaryChanges=0,revisionChanges=0;
+    BOOL target=YES;
+    for (NSUInteger i=1;i<=4;i++) {
+        @autoreleasepool {
+            NSDictionary *sample=Observation(Probe(),prior,i);
+            if (![sample[@"targetMatch"] boolValue]) target=NO;
+            readable += [sample[@"configurationReadable"] boolValue] ? 1 : 0;
+            summaryChanges += [sample[@"summaryChanged"] boolValue] ? 1 : 0;
+            revisionChanges += [sample[@"fileRevisionChanged"] boolValue] ? 1 : 0;
+            if (!PrintJSON(sample,NO)) return 1;
+            prior=sample;
+        }
+        if (!target) break;
+        if (i<4) [NSThread sleepForTimeInterval:5.0];
+    }
+    int code=!target?3:(readable==4?0:4);
+    if (!PrintJSON(@{@"version":Version,@"mode":@"bounded_read_only_observation",
+       @"plannedSamples":@4,@"readableSamples":@(readable),
+       @"normalizedSummaryChanges":@(summaryChanges),@"fileRevisionChanges":@(revisionChanges),
+       @"changeRequiredForSuccess":@NO,@"continuousMonitoring":@NO,@"policyVerified":@NO,
+       @"kernelWritePerformed":@NO,@"observationExitCode":@(code)},NO)) return 1;
+    return code;
+}
 static int SelfTest(void) {
     NSUInteger count=0;
     NSArray *valid=@[@"0.625",@"1",@"2.00",@"3",@"4",@2,@0.625];
@@ -236,19 +305,58 @@ static int SelfTest(void) {
         [ready[@"configurationOnlyExitCode"] intValue]!=0 || DiagnosticExit(report)!=5) return 1; count++;
     if ([ready[@"uiMatchConfirmed"] boolValue] || [ready[@"policyVerified"] boolValue] ||
         [ready[@"externalSwapStatisticsIncluded"] boolValue]) return 1; count++;
+    report=[SelectCandidates(@[a]) mutableCopy];
+    report[@"targetMatch"]=@YES;
+    if (![CompareUI(report,@2,@0)[@"reportedUIValuesMatch"] boolValue]) return 1; count++;
+    if ([CompareUI(report,@3,@0)[@"reportedUIValuesMatch"] boolValue]) return 1; count++;
+    if ([CompareUI(report,@2,@1)[@"reportedUIValuesMatch"] boolValue]) return 1; count++;
+    if ([CompareUI(report,@2,@0)[@"automatedUIInspection"] boolValue]) return 1; count++;
+    if (![ParseCount(@"1") isEqual:@1] || ![ParseCount(@"0") isEqual:@0]) return 1; count++;
+    if (ParseCount(@"-1") || ParseCount(@"1x") || ParseCount(@"") || ParseCount(@"1000000")) return 1; count++;
+    NSDictionary *first=Observation(report,nil,1);
+    if ([first[@"comparableToPrior"] boolValue]) return 1; count++;
+    NSDictionary *second=Observation(report,first,2);
+    if (![second[@"comparableToPrior"] boolValue] || [second[@"summaryChanged"] boolValue]) return 1; count++;
+    NSMutableDictionary *changed=[a mutableCopy];
+    changed[@"preferences"]=Normalize(@{@"swap_gb":@"3"});
+    report[@"selectedPreference"]=changed;
+    NSDictionary *third=Observation(report,second,3);
+    if (![third[@"summaryChanged"] boolValue]) return 1; count++;
+    changed[@"revision"]=@{@"size":@42};
+    NSDictionary *fourth=Observation(report,third,4);
+    if (![fourth[@"fileRevisionChanged"] boolValue] || [fourth[@"summaryChanged"] boolValue]) return 1; count++;
+    report[@"preferencePathState"]=@"no_readable_file";
+    if ([Observation(report,fourth,5)[@"configurationReadable"] boolValue]) return 1; count++;
+    if ([CompareUI(report,@3,@0)[@"reportedUIValuesMatch"] boolValue]) return 1; count++;
     printf("PASS %lu isolated checks\n",(unsigned long)count); return 0;
 }
 int main(int argc,char **argv) {
     @autoreleasepool {
         if (argc==2 && strcmp(argv[1],"--self-test")==0) return SelfTest();
+        if (argc==2 && strcmp(argv[1],"--observe")==0) return Observe();
+        if (argc==4 && strcmp(argv[1],"--verify-ui")==0) {
+            NSString *cap=[NSString stringWithUTF8String:argv[2]];
+            NSNumber *apps=ParseCount([NSString stringWithUTF8String:argv[3]]);
+            if (!cap || !apps) return 2;
+            NSDictionary *normalized=Normalize(@{@"swap_gb":cap});
+            if (![normalized[@"valid"] boolValue]) return 2;
+            NSDictionary *report=Probe();
+            NSDictionary *comparison=CompareUI(report,normalized[@"capacityGiB"],apps);
+            int code=![report[@"targetMatch"] boolValue]?3:
+                (!ConfigurationReadable(report)?4:([comparison[@"reportedUIValuesMatch"] boolValue]?0:6));
+            NSDictionary *output=@{@"version":Version,@"mode":@"manual_ui_comparison",
+              @"comparison":comparison,@"preferences":report[@"selectedPreference"][@"preferences"] ?: @{},
+              @"directSwapReadPassed":report[@"readiness"][@"directSwapReadPassed"],
+              @"kernelWritePerformed":@NO,@"comparisonExitCode":@(code)};
+            if (!PrintJSON(output,YES)) return 1;
+            return code;
+        }
         BOOL configOnly=argc==2 && strcmp(argv[1],"--check-config")==0;
         if (argc!=2 || (!configOnly && strcmp(argv[1],"--probe")!=0)) {
-            fprintf(stderr,"usage: swapfix-native-probe --probe | --check-config | --self-test\n"); return 2;
+            fprintf(stderr,"usage: swapfix-native-probe --probe | --check-config | --verify-ui CAPACITY_GIB APP_COUNT | --observe | --self-test\n"); return 2;
         }
         NSDictionary *report=Probe();
-        NSData *data=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
-        if (!data) return 1;
-        if (fwrite(data.bytes,1,data.length,stdout)!=data.length || fputc('\n',stdout)==EOF || fflush(stdout)!=0) return 1;
+        if (!PrintJSON(report,YES)) return 1;
         return configOnly ? [Readiness(report)[@"configurationOnlyExitCode"] intValue] : DiagnosticExit(report);
     }
 }

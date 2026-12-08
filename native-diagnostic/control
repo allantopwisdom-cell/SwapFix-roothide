@@ -1,6 +1,6 @@
 Package: com.swapfix.nativeprobe
 Name: SwapFix Native Compatibility Probe
-Version: 1.2.0~diag1.2
+Version: 1.2.0~diag2
 Architecture: iphoneos-arm64e
 Description: Read-only native configuration and swap diagnostic. Does not apply policy, replace SwapFix or require Python.
 Maintainer: SwapFix port team
