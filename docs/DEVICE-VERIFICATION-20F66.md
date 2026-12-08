@@ -69,6 +69,34 @@ processes_max=20  cand_band=20  min_processes=4  apps_idle=10  sysprocs_idle=10
 → 与 §0.1 探测报告一致；写入需显式 `/var/jb/usr/local/bin/swapfixd --enable`
 （或设置面板开关）。启用后的写入验证见下一节（待用户回传）。
 
+## 0.3 写入验证（2026-12-08 11:41–11:45，v1.1.3 --enable，本机实测）
+
+daemon 活体内核回读（swapfixd.log，比 sysctl 更强的证据）：
+
+| 参数 | 写入前 | 内核回读 | 结论 |
+|---|---|---|---|
+| swap 三元组 reclaim/minimum | 870 / 665 | **UINT64_MAX / UINT64_MAX** | ✅ |
+| swap config | 5 | **16**（files=1 active，disk=5） | ✅ |
+| swap_all_apps | 0 | **1** | ✅ |
+| freeze_cand_band | 20 | **40** | ✅ |
+| freeze_min_procs | 4 | **0** | ✅ |
+| freeze_pages_min | 512 | **64** | ✅ |
+| freeze_pages_max | 196608 | **2147483647** | ✅ |
+| freeze_procs_max | 20 | **32** | ✅ |
+| freeze_demotions | 2 | **4** | ✅ |
+| freeze_budget | 233511 | 写 0x7fffffff 后被内核按 interval 重算（best-effort 预期） | ✅ |
+| apps/sysprocs idle | 10 / 10 | sysctl = **0 / 0**（用户实测） | ✅ |
+| freeze_ratio | 2 | 重定位时出现「2 候选拒写」（值已为 0 的典型形态；写后回读经第一轮通过） | ✅（待 sysctl 终确认） |
+| freeze_enabled | 动态 handler | 不写（设计内） | ✅ |
+| vm_config | 候选不唯一 | 拒绝写入（设计内，默认关） | ✅ |
+
+- 两轮 apply 日志中 **0 个 [!!]**；status.json mode=apply、enabled=true、readOnly=false；
+- vm.swapusage total=128.00M（swapfile 按内存压力按需建立，config=16 为上限；磁盘 4 个 128MB 文件，
+  使用中会随压力增长）；
+- 机器核对（check-device-output.cjs --expect-applied）：10/10 日志回读证据通过；
+  唯一待确认项：`sysctl kern.memorystatus_freeze_private_shared_pages_ratio`（预期 0）。
+
+
 
 
 
