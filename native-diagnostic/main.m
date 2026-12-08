@@ -10,9 +10,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <time.h>
 
-static NSString * const Version = @"1.2.0~native-beta1";
+static NSString * const Version = @"1.2.0~native-beta2";
 static const NSUInteger Limit = 1024 * 1024;
 static BOOL IsBool(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
@@ -302,19 +303,46 @@ static void InterruptibleWait(unsigned milliseconds) {
         while (!StopSignal && nanosleep(&ts,&ts)==-1 && errno==EINTR) {}
     }
 }
-static int Worker(BOOL fixture) {
+// Actual filesystem fixture: only a new private temporary directory is used.
+static NSDictionary *FixtureFileReport(NSUInteger index, NSString *path) {
+    NSError *error=nil;
+    if (index==1 || index==3 || index==6) {
+        NSString *cap=index==1?@"2":@"3";
+        NSData *data=[NSPropertyListSerialization dataWithPropertyList:
+          @{@"swap_gb":cap,@"protect_bids":@[@"example.app"]}
+          format:index==6?NSPropertyListBinaryFormat_v1_0:NSPropertyListXMLFormat_v1_0
+          options:0 error:&error];
+        if (!data || ![data writeToFile:path options:NSDataWritingAtomic error:&error]) return nil;
+    } else if (index==4) {
+        NSData *bad=[@"<plist><dict><key>swap_gb</key>" dataUsingEncoding:NSUTF8StringEncoding];
+        if (![bad writeToFile:path options:NSDataWritingAtomic error:&error]) return nil;
+    } else if (index==5) {
+        if (![NSFileManager.defaultManager removeItemAtPath:path error:&error]) return nil;
+    }
+    NSMutableDictionary *r=[SelectCandidates(@[ReadFile(path)]) mutableCopy];
+    r[@"targetMatch"]=@YES; // synthetic target, not device verification
+    r[@"time"]=@([[NSDate date] timeIntervalSince1970]);
+    return r;
+}
+static int Worker(NSInteger mode, NSString *fixturePath) {
+    BOOL fixture=mode!=0;
+    NSString *kind=mode==2?@"temporary_file":(fixture?@"in_memory":@"device_configuration");
     StopSignal=0;
     if (!InstallStopHandlers()) return 1;
-    NSUInteger planned=fixture?6:7, readable=0, sampled=0, failures=0, recovered=0, changed=0, revisions=0;
+    NSUInteger planned=mode==1?6:7, readable=0, sampled=0, failures=0, recovered=0, changed=0, revisions=0;
     unsigned interval=fixture?500:5000;
     BOOL target=YES;
     NSDictionary *prior=nil;
-    if (!PrintJSON(@{@"event":@"worker_started",@"version":Version,@"syntheticFixture":@(fixture),
+    if (!PrintJSON(@{@"event":@"worker_started",@"version":Version,@"syntheticFixture":@(fixture),@"fixtureKind":kind,
       @"plannedSamples":@(planned),@"intervalMilliseconds":@(interval),
       @"automaticService":@NO,@"kernelWritePerformed":@NO},NO)) return 1;
     for (NSUInteger i=1;i<=planned && !StopSignal;i++) {
         @autoreleasepool {
-            NSDictionary *report=fixture?FixtureReport(i):ProbeWithSwap(NO);
+            NSDictionary *report=mode==2?FixtureFileReport(i,fixturePath):(fixture?FixtureReport(i):ProbeWithSwap(NO));
+            if (!report) {
+                PrintJSON(@{@"event":@"fixture_setup_failed",@"sample":@(i),@"syntheticFixture":@YES},NO);
+                return 1;
+            }
             NSDictionary *sample=Observation(report,prior,i);
             NSString *event=WorkerEvent(sample,prior);
             sampled++;
@@ -325,6 +353,10 @@ static int Worker(BOOL fixture) {
             if ([sample[@"fileRevisionChanged"] boolValue]) revisions++;
             NSMutableDictionary *line=[sample mutableCopy];
             line[@"event"]=event; line[@"syntheticFixture"]=@(fixture);
+            if (![sample[@"configurationReadable"] boolValue]) {
+                NSDictionary *p=report[@"selectedPreference"][@"preferences"];
+                line[@"configurationIssue"]=p[@"error"] ?: report[@"preferencePathState"] ?: @"unknown";
+            }
             // Keep report paths and application identifiers out of worker output.
             if (!PrintJSON(line,NO)) return 1;
             prior=sample;
@@ -335,13 +367,32 @@ static int Worker(BOOL fixture) {
     int sig=(int)StopSignal;
     int code=sig?128+sig:(!target?3:(failures?4:0));
     NSString *reason=sig?@"signal":(!target?@"target_mismatch":@"completed");
-    if (!PrintJSON(@{@"event":@"worker_stopped",@"version":Version,@"syntheticFixture":@(fixture),
+    if (!PrintJSON(@{@"event":@"worker_stopped",@"version":Version,@"syntheticFixture":@(fixture),@"fixtureKind":kind,
       @"stopReason":reason,@"stopSignal":@(sig),@"plannedSamples":@(planned),
       @"sampled":@(sampled),@"readableSamples":@(readable),@"failedSamples":@(failures),
       @"recoveries":@(recovered),@"normalizedSummaryChanges":@(changed),
       @"fileRevisionChanges":@(revisions),@"workerExitCode":@(code),
       @"automaticService":@NO,@"kernelWritePerformed":@NO,@"policyVerified":@NO},NO)) return 1;
     return code;
+}
+static int WorkerFileFixture(void) {
+    NSString *pattern=[NSTemporaryDirectory() stringByAppendingPathComponent:@"swapfix-fixture-XXXXXX"];
+    char *buffer=strdup(pattern.fileSystemRepresentation);
+    if (!buffer) return 1;
+    char *created=mkdtemp(buffer);
+    NSString *dir=created?[NSString stringWithUTF8String:created]:nil;
+    if (!dir) { if (created) rmdir(created); free(buffer); return 1; }
+    free(buffer);
+    int rc=1;
+    BOOL cleaned=NO;
+    @try {
+        rc=Worker(2,[dir stringByAppendingPathComponent:@"fixture.plist"]);
+    } @finally {
+        cleaned=[NSFileManager.defaultManager removeItemAtPath:dir error:NULL];
+    }
+    if (!PrintJSON(@{@"event":@"fixture_cleanup",@"syntheticFixture":@YES,
+        @"temporaryDirectoryRemoved":@(cleaned)},NO)) return 1;
+    return cleaned?rc:1;
 }
 static int SelfTest(void) {
     NSUInteger count=0;
@@ -438,8 +489,9 @@ int main(int argc,char **argv) {
     @autoreleasepool {
         if (argc==2 && strcmp(argv[1],"--self-test")==0) return SelfTest();
         if (argc==2 && strcmp(argv[1],"--observe")==0) return Observe();
-        if (argc==2 && strcmp(argv[1],"--worker")==0) return Worker(NO);
-        if (argc==2 && strcmp(argv[1],"--worker-fixture")==0) return Worker(YES);
+        if (argc==2 && strcmp(argv[1],"--worker")==0) return Worker(0,nil);
+        if (argc==2 && strcmp(argv[1],"--worker-fixture")==0) return Worker(1,nil);
+        if (argc==2 && strcmp(argv[1],"--worker-file-fixture")==0) return WorkerFileFixture();
         if (argc==4 && strcmp(argv[1],"--verify-ui")==0) {
             NSString *cap=[NSString stringWithUTF8String:argv[2]];
             NSNumber *apps=ParseCount([NSString stringWithUTF8String:argv[3]]);
@@ -459,7 +511,7 @@ int main(int argc,char **argv) {
         }
         BOOL configOnly=argc==2 && strcmp(argv[1],"--check-config")==0;
         if (argc!=2 || (!configOnly && strcmp(argv[1],"--probe")!=0)) {
-            fprintf(stderr,"usage: swapfix-native-probe --probe | --check-config | --verify-ui CAPACITY_GIB APP_COUNT | --observe | --worker | --worker-fixture | --self-test\n"); return 2;
+            fprintf(stderr,"usage: swapfix-native-probe --probe | --check-config | --verify-ui CAPACITY_GIB APP_COUNT | --observe | --worker | --worker-fixture | --worker-file-fixture | --self-test\n"); return 2;
         }
         NSDictionary *report=Probe();
         if (!PrintJSON(report,YES)) return 1;

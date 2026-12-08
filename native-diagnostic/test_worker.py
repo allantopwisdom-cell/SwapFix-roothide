@@ -53,3 +53,46 @@ for sig in (signal.SIGINT, signal.SIGTERM):
         if p.poll() is None:
             p.kill()
             p.communicate(timeout=5)
+
+
+# Actual filesystem mutation is confined to a program-created temporary directory.
+# The two separate failures are malformed plist and missing file.
+for run in range(2):
+    r = subprocess.run([binary, "--worker-file-fixture"], capture_output=True, text=True, timeout=15)
+    rows = parse(r.stdout)
+    assert rows[-1] == {"event": "fixture_cleanup", "syntheticFixture": True,
+                        "temporaryDirectoryRemoved": True}, rows
+    common(rows[:-1])
+    assert r.returncode == 4, (r.returncode, r.stderr)
+    assert [x["event"] for x in rows[1:-2]] == [
+        "ready", "steady", "configuration_changed", "degraded",
+        "unavailable", "recovered", "steady"
+    ], rows
+    assert rows[4]["configurationIssue"] == "invalid_plist", rows
+    assert rows[5]["configurationIssue"] == "no_readable_file", rows
+    s = rows[-2]
+    assert s["sampled"] == 7 and s["readableSamples"] == 5 and s["failedSamples"] == 2, s
+    assert s["recoveries"] == 1 and s["normalizedSummaryChanges"] == 1, s
+    assert s["fileRevisionChanges"] == 1 and s["fixtureKind"] == "temporary_file", s
+    print(f"PASS file fixture: real read/change/corruption/removal/recovery/cleanup run {run+1}")
+
+for sig in (signal.SIGINT, signal.SIGTERM):
+    p = subprocess.Popen([binary, "--worker-file-fixture"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    try:
+        start = p.stdout.readline()
+        sample = p.stdout.readline()
+        assert json.loads(start)["event"] == "worker_started"
+        assert json.loads(sample)["event"] == "ready"
+        p.send_signal(sig)
+        rest, err = p.communicate(timeout=5)
+        rows = parse(start + sample + rest)
+        common(rows[:-1])
+        assert p.returncode == 128 + int(sig), (p.returncode, err)
+        assert rows[-2]["stopSignal"] == int(sig)
+        assert rows[-1]["event"] == "fixture_cleanup" and rows[-1]["temporaryDirectoryRemoved"], rows
+        print(f"PASS file fixture: graceful {sig.name} and cleanup")
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.communicate(timeout=5)
