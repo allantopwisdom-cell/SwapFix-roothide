@@ -1,0 +1,1 @@
+Independent host configuration checker, not an iPhone tweak. Source and tests copied from snapshot-fix; CI requires exact SHA256 matches before running Python 3.9.9. No privileged code, device services, original binaries, system policy operations or live device access. Host result does not establish iOS compatibility.

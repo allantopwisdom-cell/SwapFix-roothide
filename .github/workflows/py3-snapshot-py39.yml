@@ -1,0 +1,22 @@
+name: Py3 exact Python 3.9.9 host regression
+on:
+  push:
+    branches: [py3-snapshot-py39]
+permissions:
+  contents: read
+jobs:
+  python39:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact local source and test SHA256
+        run: |
+          cd py3-snapshot-py39
+          printf '%s\n' '4c33b80efecac3408cbcfd5a654aae794c77b73fe865ad65634ae62c3c3ccafa  py3_check.py' 'ea5c214bcbab34f23f5f93cd23f2e730e30563ec2d5274ae0e8b17792529c04d  test_py3.py' | sha256sum -c -
+      - name: Run exact Python 3.9.9 regression in restricted host container
+        run: |
+          docker pull python:3.9.9
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 -v "$PWD/py3-snapshot-py39:/src:ro" -w /src python:3.9.9 python -B -c 'import sys,runpy; print(sys.version,flush=True); assert sys.version_info[:3]==(3,9,9); runpy.run_path("test_py3.py",run_name="__main__")'
