@@ -22,4 +22,8 @@ fi
 echo "SwapFix 已安装。默认只探测不写内核；确认报告后执行："
 echo "  /var/jb/usr/local/bin/swapfixd --probe   （只读探测）"
 echo "  /var/jb/usr/local/bin/swapfixd --enable  （确认后启用写入）"
+# Refresh only the Settings process; avoid restarting unrelated system services.
+for c in /var/jb/usr/bin/killall /usr/bin/killall /bin/killall; do
+  if [ -x "$c" ]; then "$c" -TERM Preferences >/dev/null 2>&1 || true; break; fi
+done
 exit $FAILED

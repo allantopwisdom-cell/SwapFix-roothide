@@ -55,6 +55,7 @@ _Static_assert(sizeof(sf_memstatus_props_t) == 16, "props must be 16 bytes");
 static NSString *gJbroot = nil;
 static NSString *gPrefsPath = nil;
 static NSString *gStatusPath = nil;
+static NSString *gSummaryPath = nil;
 static NSString *gLogPath = nil;
 static NSString *gBackupPath = nil;
 
@@ -116,6 +117,7 @@ static void SetupPaths(void)
 
     gPrefsPath = [prefsDir stringByAppendingPathComponent:@"com.gavin.swapfix.plist"];
     gStatusPath = [prefsDir stringByAppendingPathComponent:@"swapfix.status.json"];
+    gSummaryPath = [prefsDir stringByAppendingPathComponent:@"swapfix.rc3.summary.json"];
     gLogPath = [logsDir stringByAppendingPathComponent:@"swapfixd.log"];
     gBackupPath = jbroot(@"/var/mobile/swapfix.protect.backup.json");
 }
@@ -152,15 +154,15 @@ static BOOL TargetDeviceOK(void)
 static BOOL ApplyEnabled(void)
 {
     if (!TargetDeviceOK()) return NO;
-    // 默认不写内核：只有设置面板里的「启用内核写入」开关（enable_apply_20f66_v114）或 CLI --enable 打开后才会写。
+    // 默认不写内核：只有设置面板里的「启用内核写入」开关（enable_apply_20f66_rc3）或 CLI --enable 打开后才会写。
     NSDictionary *prefs = LoadPrefs();
-    return [prefs[@"enable_apply_20f66_v114"] boolValue];
+    return [prefs[@"enable_apply_20f66_rc3"] boolValue];
 }
 
 static BOOL SetApplyEnabled(BOOL on)
 {
     NSMutableDictionary *d = [LoadPrefs() mutableCopy];
-    d[@"enable_apply_20f66_v114"] = @(on);
+    d[@"enable_apply_20f66_rc3"] = @(on);
     if (![d writeToFile:gPrefsPath atomically:YES]) return NO;
     struct passwd *mobile = getpwnam("mobile");
     if (mobile && chown(gPrefsPath.fileSystemRepresentation, mobile->pw_uid, mobile->pw_gid) == 0 && chmod(gPrefsPath.fileSystemRepresentation, 0600) == 0) return YES;
@@ -188,6 +190,17 @@ static void TrimLog(void)
 }
 
 #pragma mark - 状态
+
+static void WriteSummary(NSString *mode, NSUInteger errors, NSString *message)
+{
+    if (!gSummaryPath.length) return;
+    NSDictionary *summary = @{@"version": @"1.1.4~rc3", @"mode": mode ?: @"unknown",
+        @"errorCount": @(errors), @"message": message ?: @"",
+        @"time": @([[NSDate date] timeIntervalSince1970])};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:summary options:0 error:nil];
+    if (![json writeToFile:gSummaryPath atomically:YES]) { SFLog(@"RC3 状态摘要写入失败"); return; }
+    chmod(gSummaryPath.fileSystemRepresentation, 0644);
+}
 
 static void WriteStatus(SFKernel *k, SFLocator *loc, SFApplyResult *r, NSString *mode)
 {
@@ -222,7 +235,9 @@ static void WriteStatus(SFKernel *k, SFLocator *loc, SFApplyResult *r, NSString 
     d[@"log"] = loc.log ?: @[];
 
     NSData *json = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingPrettyPrinted error:nil];
-    [json writeToFile:gStatusPath atomically:YES];
+    if (![json writeToFile:gStatusPath atomically:YES]) SFLog(@"完整状态写入失败");
+    WriteSummary(mode, r.errors.count, !k.ready ? @"内核访问不可用，未完成探测" :
+        (r.errors.count ? @"校验存在错误，不能视为生效" : @"流程已返回；仍需实机功能验证"));
 }
 
 #pragma mark - 主流程
@@ -230,8 +245,9 @@ static void WriteStatus(SFKernel *k, SFLocator *loc, SFApplyResult *r, NSString 
 static void RunApply(BOOL probeOnly, int *outRC)
 {
     if (outRC) *outRC = 0;
+    WriteSummary(@"starting", 0, @"守护进程正在处理请求");
     if (!probeOnly && !ApplyEnabled()) {
-        SFLog(@"未启用（enable_apply_20f66_v114 未开），本次只探测不写内核");
+        SFLog(@"未启用（enable_apply_20f66_rc3 未开），本次只探测不写内核");
         probeOnly = YES;
     }
 
@@ -493,7 +509,7 @@ int main(int argc, char *argv[])
                     lastProtect = now;
                     NSDictionary *prefs = LoadPrefs();
                     NSArray *bids = ProtectBIDs(prefs);
-                    // N05：保护写内核同样受 enable_apply_20f66_v114 门控；名单清空时也要跑一次以恢复 95→20。
+                    // N05：保护写内核同样受 enable_apply_20f66_rc3 门控；名单清空时也要跑一次以恢复 95→20。
                     if (ApplyEnabled() && rc == 0) {
                         ProtectPass([NSSet setWithArray:bids], pidCache);
                     }

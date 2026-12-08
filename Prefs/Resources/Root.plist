@@ -14,29 +14,17 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>尚未运行过探测。请在新终端执行 /var/jb/usr/local/bin/swapfixd --probe。</string>
-			<key>get</key>
-			<string>statusFooter:</string>
-			<key>key</key>
-			<string>statusFooter</string>
-			<key>label</key>
-			<string>运行状态</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
 			<false/>
 			<key>key</key>
-			<string>enable_apply_20f66_v114</string>
+			<string>enable_apply_20f66_rc3</string>
 			<key>get</key>
 			<string>readPortSwitch:</string>
 			<key>set</key>
 			<string>writePortSwitch:specifier:</string>
 			<key>label</key>
-			<string>启用内核写入（先跑过 --probe 再开）</string>
+			<string>启用内核写入（默认关闭）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -48,9 +36,11 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>detail</key>
-			<string>SwapFixCapacityPicker</string>
+			<string>SFRC3CapacityPicker</string>
 			<key>get</key>
 			<string>capacityValue:</string>
+			<key>id</key>
+			<string>sf_rc3_capacity</string>
 			<key>label</key>
 			<string>swap 容量</string>
 		</dict>
@@ -72,7 +62,7 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>detail</key>
-			<string>SwapFixAppPicker</string>
+			<string>SFRC3AppPicker</string>
 			<key>label</key>
 			<string>选择保护 App</string>
 		</dict>
@@ -86,6 +76,6 @@
 		</dict>
 	</array>
 	<key>title</key>
-	<string>SwapFix</string>
+	<string>SwapFix RC3</string>
 </dict>
 </plist>

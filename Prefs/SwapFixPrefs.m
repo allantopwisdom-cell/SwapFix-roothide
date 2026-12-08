@@ -12,13 +12,18 @@
 #include <sys/sysctl.h>
 #include <math.h>
 
+#if __has_include(<Preferences/PSListController.h>) && __has_include(<Preferences/PSSpecifier.h>)
+#import <Preferences/PSListController.h>
+#import <Preferences/PSSpecifier.h>
+#define SF_SWITCH_CELL PSSwitchCell
+#else
 @interface PSListController : UIViewController {
 @protected
-    NSArray *_specifiers;   // Preferences 进程运行时实例变量；此处声明使子类可直接使用
+    NSMutableArray *_specifiers;   // Preferences 进程运行时实例变量；此处声明使子类可直接使用
 }
-- (id)specifiers;
-- (id)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
-- (id)specifierForID:(NSString *)id;
+- (NSMutableArray *)specifiers;
+- (NSMutableArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
+- (id)specifierForID:(NSString *)identifier;
 - (void)reloadSpecifier:(id)specifier animated:(BOOL)animated;
 - (void)reloadSpecifiers;
 @property(nonatomic,retain) UITableView *tableView;
@@ -30,7 +35,7 @@
                            set:(SEL)set
                            get:(SEL)get
                         detail:(Class)detail
-                          cell:(int)cell
+                          cell:(NSInteger)cell
                           edit:(Class)edit;
 + (id)emptyGroupSpecifier;
 @property (nonatomic, retain) NSDictionary *properties;
@@ -39,6 +44,9 @@
 - (void)setProperty:(id)property forKey:(NSString *)key;
 - (id)propertyForKey:(NSString *)key;
 @end
+
+#define SF_SWITCH_CELL 6
+#endif
 
 // —— 私有 API：已安装应用列表（jailbreak 环境可用）——
 @interface LSApplicationProxy : NSObject
@@ -51,7 +59,6 @@
 - (NSArray *)allInstalledApplications;
 @end
 
-#define PSSwitchCellType 6
 #define PSGroupCellCell 0
 
 static NSString *SFPrefsPath(void) { return jbroot(@"/var/mobile/Library/Preferences/com.gavin.swapfix.plist"); }
@@ -66,7 +73,9 @@ static BOOL SFSavePrefs(NSDictionary *d, UIViewController *owner) {
 
 static NSDictionary *SFPrefs(void)
 {
-    return [NSDictionary dictionaryWithContentsOfFile:SFPrefsPath()] ?: @{};
+    NSString *path = SFPrefsPath();
+    if (!path.length) return @{};
+    return [NSDictionary dictionaryWithContentsOfFile:path] ?: @{};
 }
 
 static double SFCapacity(void)
@@ -77,14 +86,14 @@ static double SFCapacity(void)
 
 #pragma mark - 主面板
 
-@interface SwapFixController : PSListController
+@interface SFRC3Controller : PSListController
 - (NSString *)capacityValue:(PSSpecifier *)specifier;
 - (NSString *)statusFooter:(PSSpecifier *)specifier;
 @property(nonatomic,strong) NSTimer *refreshTimer;
 @property(nonatomic,strong) UILabel *swapHeader;
 @end
 
-@implementation SwapFixController
+@implementation SFRC3Controller
 - (id)readPortSwitch:(PSSpecifier *)specifier
 {
     NSString *key = [specifier propertyForKey:@"key"];
@@ -95,16 +104,23 @@ static double SFCapacity(void)
 - (void)writePortSwitch:(id)value specifier:(PSSpecifier *)specifier
 {
     NSString *key = [specifier propertyForKey:@"key"];
-    if (![key isEqualToString:@"enable_apply_20f66_v114"] && ![key isEqualToString:@"swap_all_apps"]) return;
+    if (![key isEqualToString:@"enable_apply_20f66_rc3"] && ![key isEqualToString:@"swap_all_apps"]) return;
     NSMutableDictionary *d = [SFPrefs() mutableCopy];
     d[key] = @([value boolValue]);
     if (!SFSavePrefs(d, self)) {
         [self reloadSpecifiers];
     }
 }
-- (id)specifiers
+- (NSMutableArray *)specifiers
 {
-    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    if (!_specifiers) {
+        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+        for (PSSpecifier *s in _specifiers) {
+            if ([[s propertyForKey:@"id"] isEqual:@"sf_rc3_capacity"]) {
+                s.name = [NSString stringWithFormat:@"swap 容量 · %@", [self capacityValue:s]];
+            }
+        }
+    }
     return _specifiers;
 }
 - (NSString *)capacityValue:(PSSpecifier *)specifier
@@ -118,43 +134,37 @@ static double SFCapacity(void)
 - (NSString *)statusFooter:(PSSpecifier *)specifier
 {
     (void)specifier;
-    // 与 daemon 写状态文件同路径（rootHide 下 /var/mobile 已重定向到 jbroot）
-    NSString *path = jbroot(@"/var/mobile/Library/Preferences/swapfix.status.json");
-    NSData *d = [NSData dataWithContentsOfFile:path];
-    if (!d.length) return @"尚未运行过探测。请在新终端执行 /var/jb/usr/local/bin/swapfixd --probe。";
-    NSDictionary *s = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-    if (![s isKindOfClass:[NSDictionary class]]) return @"状态文件无法解析，请查看 swapfixd.log。";
+    NSString *path = jbroot(@"/var/mobile/Library/Preferences/swapfix.rc3.summary.json");
+    if (!path.length) return @"RootHide 路径解析失败";
+    NSError *error = nil;
+    NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&error];
+    if (!data.length) return [NSString stringWithFormat:@"RC3 服务报告不可读（%@）", error.localizedDescription ?: @"无文件"];
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+    if (![obj isKindOfClass:[NSDictionary class]]) return @"RC3 服务报告格式错误";
+    NSDictionary *s = obj;
+    if (![s[@"version"] isEqual:@"1.1.4~rc3"]) return @"服务版本不匹配";
     NSString *mode = [s[@"mode"] isKindOfClass:[NSString class]] ? s[@"mode"] : @"?";
-    NSArray *applied = [s[@"applied"] isKindOfClass:[NSArray class]] ? s[@"applied"] : @[];
-    NSArray *skipped = [s[@"skipped"] isKindOfClass:[NSArray class]] ? s[@"skipped"] : @[];
-    NSArray *errors = [s[@"errors"] isKindOfClass:[NSArray class]] ? s[@"errors"] : @[];
-    NSString *device = [s[@"device"] isKindOfClass:[NSString class]] ? s[@"device"] : @"?";
-    NSString *os = [s[@"osversion"] isKindOfClass:[NSString class]] ? s[@"osversion"] : @"?";
-    NSMutableString *out = [NSMutableString stringWithFormat:
-        @"设备 %@ / %@｜最近模式：%@｜成功 %lu｜跳过 %lu｜错误 %lu",
-        device, os, mode, (unsigned long)applied.count, (unsigned long)skipped.count, (unsigned long)errors.count];
-    if (errors.count) {
-        [out appendString:@"\n最近错误："];
-        NSArray *recent = errors.count > 3 ? [errors subarrayWithRange:NSMakeRange(0, 3)] : errors;
-        for (NSString *e in recent) {
-            if ([e isKindOfClass:[NSString class]]) [out appendFormat:@"\n· %@", e];
-        }
-    }
-    return out;
+    if ([mode isEqual:@"starting"]) return @"RC3 守护进程已启动，探测尚未结束";
+    NSString *message = [s[@"message"] isKindOfClass:[NSString class]] ? s[@"message"] : @"";
+    return [NSString stringWithFormat:@"RC3 服务：%@｜错误 %@\n%@", mode, s[@"errorCount"] ?: @"?", message];
 }
 - (void)refreshSwapHeader {
     struct { uint64_t total, avail, used; uint32_t pagesize; int32_t encrypted; } u = {0};
     size_t len = sizeof(u);
     BOOL ok = sysctlbyname("vm.swapusage", &u, &len, NULL, 0) == 0 && len == sizeof(u);
-    self.swapHeader.text = ok ? [NSString stringWithFormat:@"Swap 用量 %.1f / %.1f MB\n可用 %.1f MB", u.used/1048576.0, u.total/1048576.0, u.avail/1048576.0] : @"Swap 用量暂不可读取";
+    NSString *usage = ok ? [NSString stringWithFormat:@"Swap 用量 %.1f / %.1f MB｜可用 %.1f MB", u.used/1048576.0, u.total/1048576.0, u.avail/1048576.0] : @"Swap 用量暂不可读取";
+    self.swapHeader.text = [NSString stringWithFormat:@"SwapFix RC3 · 20F66\n%@\n%@\n配置文件：%@", usage, [self statusFooter:nil],
+        [[NSFileManager defaultManager] isWritableFileAtPath:[SFPrefsPath() stringByDeletingLastPathComponent]] ? @"目录可写" : @"目录不可写"];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.navigationItem.title = @"SwapFix RC3";
     [self reloadSpecifiers];
     UITableView *table = self.tableView;
     if (table) {
-        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(table.bounds), 70)];
-        label.numberOfLines = 2;
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(table.bounds), 160)];
+        label.numberOfLines = 0;
+        label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
         label.textAlignment = NSTextAlignmentCenter;
         label.textColor = UIColor.secondaryLabelColor;
         self.swapHeader = label;
@@ -173,13 +183,13 @@ static double SFCapacity(void)
 
 #pragma mark - 容量选择
 
-@interface SwapFixCapacityPicker : PSListController
+@interface SFRC3CapacityPicker : PSListController
 - (NSNumber *)checkedForCapacity:(PSSpecifier *)specifier;
 - (void)setCapacity:(id)value specifier:(PSSpecifier *)specifier;
 @end
 
-@implementation SwapFixCapacityPicker
-- (id)specifiers
+@implementation SFRC3CapacityPicker
+- (NSMutableArray *)specifiers
 {
     if (!_specifiers) {
         NSMutableArray *specs = [NSMutableArray array];
@@ -190,9 +200,9 @@ static double SFCapacity(void)
             PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:
                               (fabs(v.doubleValue - 0.625) < 0.001 ? @"640 MB" : [NSString stringWithFormat:@"%@ GB", v])
                               target:self set:@selector(setCapacity:specifier:) get:@selector(checkedForCapacity:)
-                              detail:Nil cell:PSSwitchCellType edit:Nil];
+                              detail:Nil cell:SF_SWITCH_CELL edit:Nil];
             [s setProperty:v forKey:@"sf_capacity"];
-            [s setProperty:[NSString stringWithFormat:@"cap_%@", v] forKey:@"identifier"];
+            [s setProperty:[NSString stringWithFormat:@"cap_%@", v] forKey:@"id"];
             [specs addObject:s];
         }
 
@@ -222,7 +232,7 @@ static double SFCapacity(void)
 
 #pragma mark - 保护 App 选择
 
-@interface SwapFixAppPicker : PSListController <UISearchResultsUpdating>
+@interface SFRC3AppPicker : PSListController <UISearchResultsUpdating>
 @property(nonatomic,copy) NSString *query;
 @property(nonatomic,strong) UISearchController *appSearch;
 @property(nonatomic,copy) NSArray *installedApps;
@@ -230,7 +240,7 @@ static double SFCapacity(void)
 - (void)setAppValue:(id)value specifier:(PSSpecifier *)specifier;
 @end
 
-@implementation SwapFixAppPicker
+@implementation SFRC3AppPicker
 
 static NSArray *SFInstalledApps(void)
 {
@@ -296,7 +306,7 @@ static NSArray *SFInstalledApps(void)
     _specifiers = nil;
     [self reloadSpecifiers];
 }
-- (id)specifiers
+- (NSMutableArray *)specifiers
 {
     if (!_specifiers) {
         NSMutableArray *specs = [NSMutableArray array];
@@ -310,9 +320,9 @@ static NSArray *SFInstalledApps(void)
             if (self.query.length && ![app[@"name"] localizedCaseInsensitiveContainsString:self.query] && ![app[@"bid"] localizedCaseInsensitiveContainsString:self.query]) continue;
             PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:app[@"name"]
                               target:self set:@selector(setAppValue:specifier:) get:@selector(checkedForApp:)
-                              detail:Nil cell:PSSwitchCellType edit:Nil];
+                              detail:Nil cell:SF_SWITCH_CELL edit:Nil];
             [s setProperty:app[@"bid"] forKey:@"sf_bid"];
-            [s setProperty:[@"app_" stringByAppendingString:app[@"bid"]] forKey:@"identifier"];
+            [s setProperty:[@"app_" stringByAppendingString:app[@"bid"]] forKey:@"id"];
             [specs addObject:s];
         }
         _specifiers = specs;

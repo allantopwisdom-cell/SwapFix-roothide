@@ -3,18 +3,18 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key>
-	<string>SwapFix</string>
+	<string>SwapFixRC3</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.gavin.swapfix.preferences</string>
+	<string>com.gavin.swapfix.preferences.rc3</string>
 	<key>CFBundleName</key>
-	<string>SwapFix</string>
+	<string>SwapFixRC3</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.4.2</string>
+	<string>1.1.4.3</string>
 	<key>CFBundleVersion</key>
-	<string>1.1.4.2</string>
+	<string>1.1.4.3</string>
 	<key>NSPrincipalClass</key>
-	<string>SwapFixController</string>
+	<string>SFRC3Controller</string>
 </dict>
 </plist>
