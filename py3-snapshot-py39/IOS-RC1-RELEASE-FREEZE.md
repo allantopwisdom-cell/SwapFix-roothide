@@ -1,0 +1,9 @@
+# iOS configuration audit RC1 freeze — 2026-12-09
+
+Scope: independent manual checker com.swapfix.configaudit.ios 0.3.2~rc1, iphoneos-arm64e, target iPhone15,3 / 20F66 / Python 3.9.9. Not a replacement for py1 or a system-policy backend.
+
+Local artifact recheck: 3638-byte DEB SHA256 d4ab8e55fab771f1a39d58cd2eea2db21c7f2712a30f54cb2227427bd1abc2c8. Source ZIP SHA256 8efe76c8a77d426a38a00ab53e08503f7c6593b3479457e431da238d657a853d. Nine source manifest entries and three payload MD5 entries match. Packaged checker, fixture and scope note equal source archive files. Control archive has only control and md5sums; no maintainer scripts or service. Archive retains prior host test and isolated lifecycle logs (16 groups and 17 checkpoints respectively); not rerun this turn.
+
+User-supplied device evidence: 01:01 source hashes match, 01:04 16 tests OK in 1.197 s, 01:15 version/file list and dpkg -V no reported discrepancy, 01:18 installed checker fixture valid and exit 0, both package IDs present. The fixture requests 2 GiB and one synthetic protected-list entry. policyApplied=false, policySupported=false, automaticService=false, memoryObservation=not_queried, systemRestore=not_applicable. These are configuration-only results, not system-policy verification. No independent on-device installed SHA256, real device upgrade/purge or long-term coexistence test. Screenshots kept in private archive.
+
+Decision: GO for frozen independent manual checker within observed environment. Full SwapFix NO-GO: prior py1 failure reporting, default disable semantics, recovery, provenance and authorization issues remain unresolved. No backend changes, no new DEB, no device changes and no public upload of screenshots or original binary. Stop repetitive diagnostics and simulated builds; independent review of reliable supported backend evidence would be necessary before reconsidering full release.
