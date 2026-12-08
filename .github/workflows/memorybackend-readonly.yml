@@ -45,3 +45,12 @@ jobs:
               python3 native-service-lab/verify_object.py "$RUNNER_TEMP/$SRC-$ARCH.o" "$SUB"
             done
           done
+  integrated-simulator:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test read-only UI integration
+        run: bash panel-preview-lab/run_simulator.sh

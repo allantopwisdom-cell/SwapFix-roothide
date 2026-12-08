@@ -19,7 +19,7 @@
             NSDictionary *checks=nil;
             @try { checks=SFRunPanelPreviewTests(nav); }
             @catch(NSException *exception) { checks=@{@"exception":@NO,@"exceptionName":exception.name}; }
-            BOOL pass=checks.count==17;
+            BOOL pass=checks.count==22;
             NSMutableDictionary *normalized=[NSMutableDictionary dictionary];
             for(NSString *key in checks) {
                 id result=checks[key];
