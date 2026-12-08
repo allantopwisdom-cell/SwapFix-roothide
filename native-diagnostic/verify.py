@@ -2,7 +2,7 @@ import sys,subprocess,tarfile,io,struct
 p=sys.argv[1]
 def run(*args): return subprocess.check_output(args)
 assert run('dpkg-deb','-f',p,'Package').strip()==b'com.swapfix.nativeprobe'
-assert run('dpkg-deb','-f',p,'Version').strip()==b'1.2.0~diag1'
+assert run('dpkg-deb','-f',p,'Version').strip()==b'1.2.0~diag1.1'
 assert run('dpkg-deb','-f',p,'Architecture').strip()==b'iphoneos-arm64e'
 assert b'python' not in run('dpkg-deb','-f',p,'Depends').lower()
 def archive(flag):

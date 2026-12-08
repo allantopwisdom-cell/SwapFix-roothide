@@ -10,7 +10,7 @@
 #include <string.h>
 #include <stdio.h>
 
-static NSString * const Version = @"1.2.0~diag1";
+static NSString * const Version = @"1.2.0~diag1.1";
 static const NSUInteger Limit = 1024 * 1024;
 static BOOL IsBool(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
@@ -58,7 +58,11 @@ static NSDictionary *Parse(NSData *data) {
 }
 static NSDictionary *ReadFile(NSString *path) {
     int fd = open(path.fileSystemRepresentation, O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
-    if (fd < 0) return @{@"path":path,@"available":@NO,@"errno":@(errno)};
+    if (fd < 0) {
+        int e=errno;
+        return @{@"path":path,@"available":@NO,@"errno":@(e),
+                 @"errorMessage":[NSString stringWithUTF8String:strerror(e)] ?: @"unknown"};
+    }
     struct stat a,b;
     if (fstat(fd,&a)!=0 || !S_ISREG(a.st_mode) || a.st_size<=0 || a.st_size>(off_t)Limit) {
         close(fd); return @{@"path":path,@"available":@NO,@"error":@"not_regular_or_invalid_size"};
@@ -88,26 +92,80 @@ static NSString *ReadString(const char *key) {
 }
 static NSDictionary *ReadSwap(void) {
     struct {uint64_t total,avail,used;uint32_t pagesize;int32_t encrypted;} u={0};
+    size_t reported=0;
+    errno=0;
+    int sizeRC=sysctlbyname("vm.swapusage",NULL,&reported,NULL,0);
+    int sizeError=sizeRC ? errno : 0;
     size_t n=sizeof u;
-    if (sysctlbyname("vm.swapusage",&u,&n,NULL,0)!=0 || n!=sizeof u)
-        return @{@"available":@NO};
-    return @{@"available":@YES,@"totalBytes":@(u.total),@"usedBytes":@(u.used),
-             @"availableBytes":@(u.avail),@"pageSize":@(u.pagesize)};
+    errno=0;
+    int rc=sysctlbyname("vm.swapusage",&u,&n,NULL,0);
+    int e=rc ? errno : 0;
+    NSMutableDictionary *result=[@{@"available":@NO,@"sizeQueryRC":@(sizeRC),
+      @"sizeQueryErrno":@(sizeError),@"reportedSize":@(reported),
+      @"readRC":@(rc),@"readErrno":@(e),@"expectedSize":@(sizeof u),
+      @"returnedSize":@(n)} mutableCopy];
+    if (rc!=0) {
+        result[@"error"]=@"sysctl_read_failed";
+        result[@"errorMessage"]=[NSString stringWithUTF8String:strerror(e)] ?: @"unknown";
+        return result;
+    }
+    if (n!=sizeof u) { result[@"error"]=@"unexpected_structure_size"; return result; }
+    [result addEntriesFromDictionary:@{@"available":@YES,@"totalBytes":@(u.total),
+      @"usedBytes":@(u.used),@"availableBytes":@(u.avail),@"pageSize":@(u.pagesize),
+      @"encrypted":@(u.encrypted!=0)}];
+    return result;
+}
+static NSArray *CandidatePaths(NSArray *homes) {
+    NSMutableOrderedSet *paths=[NSMutableOrderedSet orderedSetWithArray:@[
+      @"/var/mobile/Library/Preferences/com.gavin.swapfix.plist",
+      @"/var/jb/var/mobile/Library/Preferences/com.gavin.swapfix.plist"]];
+    // Only inspect the normal home/current directory supplied by this process.
+    // Do not search other containers, resolve private roots, or change permissions.
+    for (id home in homes) {
+        if (![home isKindOfClass:NSString.class] || ![home isAbsolutePath]) continue;
+        NSString *p=[home stringByStandardizingPath];
+        if (![p.lastPathComponent isEqualToString:@"mobile"]) continue;
+        [paths addObject:[p stringByAppendingPathComponent:@"Library/Preferences/com.gavin.swapfix.plist"]];
+    }
+    return paths.array;
+}
+static NSDictionary *SelectCandidates(NSArray *files) {
+    NSMutableDictionary *unique=[NSMutableDictionary dictionary];
+    for (NSDictionary *file in files) {
+        if (![file[@"available"] boolValue]) continue;
+        NSString *identity=file[@"identity"];
+        if (identity.length && !unique[identity]) unique[identity]=file;
+    }
+    NSString *state=unique.count>1?@"multiple_distinct_files":
+        (unique.count==1?@"candidate_found":@"no_readable_file");
+    return @{@"preferencePathState":state,
+      @"selectedPreference":unique.count==1?unique.allValues.firstObject:@{},
+      @"uniqueReadableFiles":@(unique.count)};
+}
+static int DiagnosticExit(NSDictionary *report) {
+    if (![report[@"targetMatch"] boolValue]) return 3;
+    NSDictionary *p=report[@"selectedPreference"][@"preferences"];
+    if (![report[@"preferencePathState"] isEqual:@"candidate_found"] ||
+        ![p[@"valid"] boolValue] || ![p[@"capacityPresent"] boolValue]) return 4;
+    if (![report[@"swap"][@"available"] boolValue]) return 5;
+    return 0;
 }
 static NSDictionary *Probe(void) {
     NSString *device=ReadString("hw.machine"),*build=ReadString("kern.osversion");
-    NSArray *files=@[ReadFile(@"/var/mobile/Library/Preferences/com.gavin.swapfix.plist"),
-        ReadFile(@"/var/jb/var/mobile/Library/Preferences/com.gavin.swapfix.plist")];
-    NSDictionary *a=files[0],*b=files[1];
-    BOOL av=[a[@"available"] boolValue],bv=[b[@"available"] boolValue];
-    BOOL ambiguous=av&&bv&&![a[@"identity"] isEqual:b[@"identity"]];
-    NSString *state=ambiguous?@"multiple_distinct_files":(av||bv?@"candidate_found":@"no_readable_file");
-    NSDictionary *selected=ambiguous?nil:(av?a:(bv?b:nil));
-    return @{@"version":Version,@"mode":@"diagnostic_only",@"device":device,@"build":build,
+    NSDictionary *env=NSProcessInfo.processInfo.environment;
+    NSArray *homes=@[env[@"HOME"] ?: @"",NSHomeDirectory() ?: @"",
+       NSFileManager.defaultManager.currentDirectoryPath ?: @""];
+    NSMutableArray *files=[NSMutableArray array];
+    for (NSString *path in CandidatePaths(homes)) [files addObject:ReadFile(path)];
+    NSMutableDictionary *report=[@{@"version":Version,@"mode":@"diagnostic_only",
+       @"device":device,@"build":build,
        @"targetMatch":@([device isEqual:@"iPhone15,3"]&&[build isEqual:@"20F66"]),
-       @"time":@([[NSDate date] timeIntervalSince1970]),@"preferencePathState":state,@"candidates":files,
-       @"selectedPreference":selected ?: @{},@"swap":ReadSwap(),
-       @"kernelPrimitiveUsed":@NO,@"kernelWritePerformed":@NO,@"policyApplied":@NO};
+       @"time":@([[NSDate date] timeIntervalSince1970]),@"candidates":files,
+       @"swap":ReadSwap(),@"kernelPrimitiveUsed":@NO,@"kernelWritePerformed":@NO,
+       @"policyApplied":@NO} mutableCopy];
+    [report addEntriesFromDictionary:SelectCandidates(files)];
+    report[@"diagnosticExitCode"]=@(DiagnosticExit(report));
+    return report;
 }
 static int SelfTest(void) {
     NSUInteger count=0;
@@ -129,6 +187,24 @@ static int SelfTest(void) {
         if (![p[@"valid"] boolValue]||![p[@"legacyEnableRequested"] boolValue]||[p[@"policyApplied"] boolValue]) return 1;
         count++;
     }
+    NSArray *paths=CandidatePaths(@[@"/var/mobile",@"/example/mobile",@"/example/mobile/",@"/var/root",@"/example/other",@"relative/mobile"]);
+    if (paths.count!=3 || ![paths containsObject:@"/example/mobile/Library/Preferences/com.gavin.swapfix.plist"]) return 1;
+    count++;
+    NSDictionary *a=@{@"available":@YES,@"identity":@"1:2",@"preferences":Normalize(@{@"swap_gb":@"2"})};
+    NSDictionary *alias=@{@"available":@YES,@"identity":@"1:2"};
+    NSDictionary *other=@{@"available":@YES,@"identity":@"1:3"};
+    if (![SelectCandidates(@[a,alias])[@"preferencePathState"] isEqual:@"candidate_found"]) return 1; count++;
+    if (![SelectCandidates(@[a,other])[@"preferencePathState"] isEqual:@"multiple_distinct_files"]) return 1; count++;
+    if (![SelectCandidates(@[@{@"available":@NO}])[@"preferencePathState"] isEqual:@"no_readable_file"]) return 1; count++;
+    NSMutableDictionary *report=[SelectCandidates(@[a]) mutableCopy];
+    report[@"targetMatch"]=@YES; report[@"swap"]=@{@"available":@YES};
+    if (DiagnosticExit(report)!=0) return 1; count++;
+    report[@"swap"]=@{@"available":@NO};
+    if (DiagnosticExit(report)!=5) return 1; count++;
+    report[@"selectedPreference"]=@{@"preferences":Normalize(@{})};
+    if (DiagnosticExit(report)!=4) return 1; count++;
+    report[@"targetMatch"]=@NO;
+    if (DiagnosticExit(report)!=3) return 1; count++;
     printf("PASS %lu isolated checks\n",(unsigned long)count); return 0;
 }
 int main(int argc,char **argv) {
@@ -137,8 +213,10 @@ int main(int argc,char **argv) {
         if (argc!=2 || strcmp(argv[1],"--probe")!=0) {
             fprintf(stderr,"usage: swapfix-native-probe --probe | --self-test\n"); return 2;
         }
-        NSData *data=[NSJSONSerialization dataWithJSONObject:Probe() options:NSJSONWritingPrettyPrinted error:NULL];
+        NSDictionary *report=Probe();
+        NSData *data=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
         if (!data) return 1;
-        fwrite(data.bytes,1,data.length,stdout); fputc('\n',stdout); return 0;
+        if (fwrite(data.bytes,1,data.length,stdout)!=data.length || fputc('\n',stdout)==EOF || fflush(stdout)!=0) return 1;
+        return DiagnosticExit(report);
     }
 }

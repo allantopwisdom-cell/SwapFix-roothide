@@ -1,0 +1,7 @@
+# diag1.1: device diagnostic follow-up
+
+User screenshot: diag1 exit=0, target matches iPhone15,3/20F66, fixed /var/mobile preference path EPERM (1), /var/jb alternative ENOENT (2), no selected preference, native swap unavailable. The earlier shell sysctl command did report 640 MiB total. This does not establish a missing file or the cause of the sysctl mismatch.
+
+Changes: only read-only diagnostics; include process HOME, Foundation home, and current directory when these identify an ordinary mobile home; deduplicate candidates by file identity and refuse ambiguous selection. No traversal of other containers, privilege escalation, entitlement or permission changes. Report sysctl length-query and actual-read return codes, errno, returned size and expected size. Do not infer an ABI from unknown lengths. Exit 0 means target matches, one readable valid config with stored capacity, swap read succeeds. Exit 3 target mismatch, 4 configuration unavailable/invalid/ambiguous, 5 swap read unavailable; 1 serialization/output error, 2 usage. Multiple issues remain visible in JSON even when one exit code takes precedence. A successful report does not prove the current UI matches or policy was applied.
+
+Separate package ID unchanged. No service or maintainer scripts, no writes, no Python dependency. No original panel modification. Device validation remains required; do not advance to diag2 integration before matching actual settings.
