@@ -1,0 +1,47 @@
+name: Read-only MemoryBackend
+on:
+  push:
+    branches: [memorybackend-readonly]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and execute live macOS observation
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror memorybackend-readonly/MemoryBackend.c memorybackend-readonly/main.c -o "$RUNNER_TEMP/memory-observer"
+          python3 memorybackend-readonly/test_observation.py "$RUNNER_TEMP/memory-observer"
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build unsupported-platform behavior
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror memorybackend-readonly/MemoryBackend.c memorybackend-readonly/main.c -o /tmp/memory-observer
+          python3 memorybackend-readonly/test_observation.py /tmp/memory-observer
+  ios-compile:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile iOS device objects only
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          for ARCH in arm64 arm64e; do
+            SUB=0
+            if [ "$ARCH" = arm64e ]; then SUB=2; fi
+            for SRC in MemoryBackend main; do
+              xcrun --sdk iphoneos clang -target "$ARCH-apple-ios16.0" -isysroot "$SDK" -std=c11 -Wall -Wextra -Werror -c "memorybackend-readonly/$SRC.c" -o "$RUNNER_TEMP/$SRC-$ARCH.o"
+              python3 native-service-lab/verify_object.py "$RUNNER_TEMP/$SRC-$ARCH.o" "$SUB"
+            done
+          done
