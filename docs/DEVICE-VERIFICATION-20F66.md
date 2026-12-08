@@ -56,6 +56,20 @@ vm.swapusage: total=128.0MB used=12.9MB free=116.0MB page=16384
   idle 10→0 ×2——与移植指南 §三 目标表完全一致，无 [!!]。
 - 自动核对器判定：**全部一致**（check-device-output.cjs，含计划行等价证据）。
 
+## 0.2 安装后默认状态实测（2026-12-08 11:21，未执行 --enable）
+
+安装 v1.1.2 后直接读值，**全部保持开机默认**（证明「默认只探测不写」安全模型有效）：
+
+```
+vm.swapusage total=128.00M（磁盘 5 个 swapfile，仅 1 个活跃）
+swap_all_apps=0  ratio=2  pages_max=196608  pages_min=512
+processes_max=20  cand_band=20  min_processes=4  apps_idle=10  sysprocs_idle=10
+```
+
+→ 与 §0.1 探测报告一致；写入需显式 `/var/jb/usr/local/bin/swapfixd --enable`
+（或设置面板开关）。启用后的写入验证见下一节（待用户回传）。
+
+
 
 
 ## 1. 内核结构事实（20F66 实测，与 16.1.1/17.x 的差异）
