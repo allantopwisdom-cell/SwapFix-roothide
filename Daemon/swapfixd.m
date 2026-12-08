@@ -166,17 +166,24 @@ static NSDictionary *LoadPrefs(void)
     return d;
 }
 
+static BOOL TargetDeviceOK(void)
+{
+    return [SysctlString("hw.machine") isEqualToString:@"iPhone15,3"] &&
+           [SysctlString("kern.osversion") isEqualToString:@"20F66"];
+}
+
 static BOOL ApplyEnabled(void)
 {
-    // 默认不写内核：只有设置面板里的「启用内核写入」开关（enable_apply）或 CLI --enable 打开后才会写。
+    if (!TargetDeviceOK()) return NO;
+    // 默认不写内核：只有设置面板里的「启用内核写入」开关（enable_apply_20f66_v114）或 CLI --enable 打开后才会写。
     NSDictionary *prefs = LoadPrefs();
-    return [prefs[@"enable_apply"] boolValue];
+    return [prefs[@"enable_apply_20f66_v114"] boolValue];
 }
 
 static BOOL SetApplyEnabled(BOOL on)
 {
     NSMutableDictionary *d = [LoadPrefs() mutableCopy];
-    d[@"enable_apply"] = @(on);
+    d[@"enable_apply_20f66_v114"] = @(on);
     return [d writeToFile:gPrefsPath atomically:YES];
 }
 
@@ -243,7 +250,7 @@ static void RunApply(BOOL probeOnly, int *outRC)
 {
     if (outRC) *outRC = 0;
     if (!probeOnly && !ApplyEnabled()) {
-        SFLog(@"未启用（enable_apply 未开），本次只探测不写内核");
+        SFLog(@"未启用（enable_apply_20f66_v114 未开），本次只探测不写内核");
         probeOnly = YES;
     }
 
@@ -270,7 +277,7 @@ static void RunApply(BOOL probeOnly, int *outRC)
     NSMutableDictionary *targets = [NSMutableDictionary dictionary];
     targets[@"swap_gb"] = @([prefs[@"swap_gb"] doubleValue] > 0 ? [prefs[@"swap_gb"] doubleValue] : 2.0);
     targets[@"swap_all_apps"] = prefs[@"swap_all_apps"] ? @([prefs[@"swap_all_apps"] boolValue]) : @YES;
-    targets[@"patch_vm_config"] = @([prefs[@"patch_vm_config"] boolValue]);
+    targets[@"patch_vm_config"] = @NO;
     targets[@"probe_only"] = @(probeOnly);
 
     SFApplyResult *r = [SFApply applyKernel:k locator:loc targets:targets];
@@ -439,8 +446,6 @@ static NSArray<NSString *> *ProtectBIDs(NSDictionary *prefs)
 int main(int argc, char *argv[])
 {
     @autoreleasepool {
-        SetupPaths();
-
         BOOL probe = NO, once = NO;
         int enable = -1;
         for (int i = 1; i < argc; i++) {
@@ -448,7 +453,14 @@ int main(int argc, char *argv[])
             else if (strcmp(argv[i], "--apply-once") == 0) once = YES;
             else if (strcmp(argv[i], "--enable") == 0) enable = 1;
             else if (strcmp(argv[i], "--disable") == 0) enable = 0;
+            else { fputs("Unknown argument\n", stderr); return 2; }
         }
+        if (argc > 2) { fputs("Use exactly one option\n", stderr); return 2; }
+        if (!TargetDeviceOK()) {
+            fputs("Unsupported device/build; no kernel access\n", stderr);
+            return 2;
+        }
+        SetupPaths();
 
         NSString *machine = SysctlString("hw.machine") ?: @"?";
         NSString *osver = SysctlString("kern.osversion") ?: @"?";
@@ -464,6 +476,7 @@ int main(int argc, char *argv[])
             if (enable == 0) return 0;
             int rc = 0;
             RunApply(NO, &rc);
+            if (rc != 0) SetApplyEnabled(NO);
             return rc;
         }
 
@@ -491,7 +504,7 @@ int main(int argc, char *argv[])
                 if (m && ![m isEqualToDate:prefsMTime]) {
                     prefsMTime = m;
                     SFLog(@"配置变化，重新应用");
-                    RunApply(NO, NULL);
+                    RunApply(NO, &rc);
                 }
 
                 time_t now = time(NULL);
@@ -499,8 +512,8 @@ int main(int argc, char *argv[])
                     lastProtect = now;
                     NSDictionary *prefs = LoadPrefs();
                     NSArray *bids = ProtectBIDs(prefs);
-                    // N05：保护写内核同样受 enable_apply 门控；名单清空时也要跑一次以恢复 95→20。
-                    if (ApplyEnabled()) {
+                    // N05：保护写内核同样受 enable_apply_20f66_v114 门控；名单清空时也要跑一次以恢复 95→20。
+                    if (ApplyEnabled() && rc == 0) {
                         ProtectPass([NSSet setWithArray:bids], pidCache);
                     }
                     TrimLog();

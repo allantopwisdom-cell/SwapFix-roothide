@@ -6,7 +6,7 @@
 //   swap 文件数 = GB×8（128MB/个）  |  reclaim 阈值/下限 = UINT64_MAX
 //   swap_all_apps = 1  |  ratio = 0  |  band = 40  |  min_procs = 0
 //   pages_min = 64  |  pages_max = INT_MAX  |  procs_max = 32  |  demotions = 4
-//   budget = 0x7fffffff（内核会重算，只抬高当次）  |  idle 延时 = 0（sysctl 直写）
+//   budget 只读（内核动态管理）  |  idle 延时 = 0（sysctl 直写）
 //
 //  铁律：未定位/未验证的参数绝不写；写后立即回读；有 sysctl 名的再读 sysctl 复核。
 //
@@ -64,6 +64,12 @@ static BOOL sf_sysctl_now_u64(const char *name, uint64_t *out)
         [r.errors addObject:[NSString stringWithFormat:@"%@：写前回读失败 @%@", label, sf_hex(p.addr)]];
         return NO;
     }
+    uint64_t before = 0;
+    if (!p.sysctlExists || !p.sysctlName.length ||
+        !sf_sysctl_now_u64(p.sysctlName.UTF8String, &before) || before != cur) {
+        [r.errors addObject:[NSString stringWithFormat:@"%@：写前 sysctl 复核失败", label]];
+        return NO;
+    }
     if (cur == target) {
         [r.skipped addObject:[NSString stringWithFormat:@"%@：已是目标值 %u", label, target]];
         return YES;
@@ -94,7 +100,8 @@ static BOOL sf_sysctl_now_u64(const char *name, uint64_t *out)
                 return NO;
             }
         } else {
-            [r.applied addObject:[NSString stringWithFormat:@"%@：sysctl 复核读取失败（未确认）", label]];
+            [r.errors addObject:[NSString stringWithFormat:@"%@：sysctl 复核读取失败（未确认）", label]];
+            return NO;
         }
     }
     [r.applied addObject:[NSString stringWithFormat:@"%@：%u → %u @%@", label, cur, target, sf_hex(p.addr)]];
@@ -148,7 +155,8 @@ static BOOL sf_sysctl_now_u64(const char *name, uint64_t *out)
                 return NO;
             }
         } else {
-            [r.applied addObject:[NSString stringWithFormat:@"%@：sysctl 复核读取失败（未确认）", label]];
+            [r.errors addObject:[NSString stringWithFormat:@"%@：sysctl 复核读取失败（未确认）", label]];
+            return NO;
         }
     }
     [r.applied addObject:[NSString stringWithFormat:@"%@：%llu → %llu @%@", label, cur, target, sf_hex(p.addr)]];
@@ -235,8 +243,23 @@ static BOOL sf_sysctl_now_u64(const char *name, uint64_t *out)
     if (gb < 0.625) gb = 0.625;
     if (gb > 4.0) gb = 4.0;
     BOOL wantSwapAll = targets[@"swap_all_apps"] ? [targets[@"swap_all_apps"] boolValue] : YES;
-    BOOL wantVMConfig = [targets[@"patch_vm_config"] boolValue];
+    BOOL wantVMConfig = NO; // 未完成独立验证，禁止实验写入
     BOOL probe = [targets[@"probe_only"] boolValue];
+    // Require every mandatory identity check before any mutation.
+    if (!probe && kernel.readOnly) {
+        [r.errors addObject:@"内核访问层只读，拒绝应用"];
+        return r;
+    }
+    NSArray *required = @[@"swap_config", @"swap_triple", @"swap_all_apps",
+        @"freeze_ratio", @"freeze_cand_band", @"freeze_min_procs",
+        @"freeze_pages_min", @"freeze_pages_max", @"freeze_procs_max"];
+    for (NSString *key in required) {
+        SFParam *p = [locator paramForKey:key];
+        if (!p || !p.found || !p.verified) {
+            [r.errors addObject:[NSString stringWithFormat:@"必需参数未验证：%@", key]];
+        }
+    }
+    if (!probe && r.errors.count) return r;
 
     int files = (int)llround(gb * 8.0);   // 128MB/个
     if (files < 5) files = 5;
@@ -316,6 +339,7 @@ static BOOL sf_sysctl_now_u64(const char *name, uint64_t *out)
     // 3. 最后才开 swap_all_apps：此时上限与阈值都已就位。
     // N03：前置步骤（config / reclaim）出现错误时不再启用换出，避免中间态。
     SFParam *swapAll = [locator paramForKey:@"swap_all_apps"];
+    if (!probe && r.errors.count > 0) return r;
     if (wantSwapAll) {
         if (!probe && r.errors.count > 0) {
             [r.skipped addObject:@"iPad 式整 App 换出：前置步骤有错误，跳过启用"];
@@ -351,25 +375,30 @@ static BOOL sf_sysctl_now_u64(const char *name, uint64_t *out)
     // 4. freezer 参数（移植指南目标表）
     [self write32:kernel param:[locator paramForKey:@"freeze_ratio"] target:0
             label:@"共享页比例 (ratio)" result:r probeOnly:probe];
+    if (!probe && r.errors.count) return r;
     [self write32:kernel param:[locator paramForKey:@"freeze_cand_band"] target:40
             label:@"冻结候选档位 (band)" result:r probeOnly:probe];
+    if (!probe && r.errors.count) return r;
     [self write32:kernel param:[locator paramForKey:@"freeze_min_procs"] target:0
             label:@"最小挂起进程数 (min_processes)" result:r probeOnly:probe];
+    if (!probe && r.errors.count) return r;
     [self write32:kernel param:[locator paramForKey:@"freeze_pages_min"] target:64
             label:@"单进程冻结页下限 (pages_min)" result:r probeOnly:probe];
+    if (!probe && r.errors.count) return r;
     [self write32:kernel param:[locator paramForKey:@"freeze_pages_max"] target:(uint32_t)INT_MAX
             label:@"单进程冻结页上限 (pages_max)" result:r probeOnly:probe];
+    if (!probe && r.errors.count) return r;
     [self write32:kernel param:[locator paramForKey:@"freeze_procs_max"] target:32
             label:@"并发冻结进程数 (processes_max)" result:r probeOnly:probe];
-    [self write32:kernel param:[locator paramForKey:@"freeze_demotions"] target:4
-            label:@"每日解除冻结上限 (demotions)" result:r probeOnly:probe];
+    if (!probe && r.errors.count) return r;
+    [r.skipped addObject:@"demotions：无独立身份验证，仅观察，不写入"];
 
     // 5. 冻结预算（内核按 interval 重算，best-effort 只抬高当次，不做回读断言 — N04）
-    [self write64BestEffort:kernel param:[locator paramForKey:@"freeze_budget"] target:0x7fffffffULL
-                      label:@"冻结预算 (budget_pages)" result:r probeOnly:probe];
+    [r.skipped addObject:@"冻结预算由 XNU 管理，仅观察，不写入"];
 
     // 6. 后台 idle 判定时间（sysctl 直写）
     [self writeSysctlIdle:@"kern.memorystatus_apps_idle_delay_time" result:r probeOnly:probe];
+    if (!probe && r.errors.count) return r;
     [self writeSysctlIdle:@"kern.memorystatus_sysprocs_idle_delay_time" result:r probeOnly:probe];
 
     // 7. vm_config.freezer_swap_is_active（实验，默认关；仅当定位通过且运行时值为 0 才写 1）

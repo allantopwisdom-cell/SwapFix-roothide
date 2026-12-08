@@ -30,7 +30,11 @@
 			<key>default</key>
 			<false/>
 			<key>key</key>
-			<string>enable_apply</string>
+			<string>enable_apply_20f66_v114</string>
+			<key>get</key>
+			<string>readPortSwitch:</string>
+			<key>set</key>
+			<string>writePortSwitch:specifier:</string>
 			<key>label</key>
 			<string>启用内核写入（先跑过 --probe 再开）</string>
 		</dict>
@@ -57,18 +61,12 @@
 			<true/>
 			<key>key</key>
 			<string>swap_all_apps</string>
+			<key>get</key>
+			<string>readPortSwitch:</string>
+			<key>set</key>
+			<string>writePortSwitch:specifier:</string>
 			<key>label</key>
 			<string>iPad 式整 App 换出</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>key</key>
-			<string>patch_vm_config</string>
-			<key>label</key>
-			<string>实验：写入 vm_config.freezer_swap_is_active（默认关）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

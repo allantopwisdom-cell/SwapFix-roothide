@@ -1,5 +1,7 @@
 # SwapFix（roothide 移植版）
 
+> **1.1.4 RC1 候选分支**：仅 iPhone15,3 / 20F66，使用新的启用配置键；动态预算、未独立确认的 demotions、实验 vm_config 均不写入。下文其余实机记录为 1.1.3 历史记录，不是本候选的验证结论。候选仍需 CI 和实机验证。
+
 把原作者 gavin 的 SwapFix（com.gavin.swapfix，iPhone14,6 / iOS 16.1.1 20B101 专属偏移）
 移植到 **iPhone 14 Pro Max（iPhone15,3）/ iOS 16.5（20F66）/ Dopamine rootHide 3.0.13-30**，
 并兼容 iOS 15–17 的 rootHide 环境。

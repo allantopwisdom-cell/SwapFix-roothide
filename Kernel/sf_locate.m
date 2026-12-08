@@ -533,9 +533,9 @@ static BOOL sf_match_triple(uint64_t hi, uint64_t b, uint64_t c)
         }
         p.addr = addr;
         p.found = YES;
-        p.verified = YES;
+        p.verified = NO;
         p.oldValue = val;
-        p.note = [NSString stringWithFormat:@"值扫描（%u）@%@", (uint32_t)p.oldValue, [_kernel describeAddress:addr]];
+        p.note = [NSString stringWithFormat:@"仅值扫描，身份未独立验证（%u）@%@", (uint32_t)p.oldValue, [_kernel describeAddress:addr]];
         [self logf:@"[+] freeze_demotions @0x%llx %@", addr, p.note];
     } else {
         p.note = [NSString stringWithFormat:@"无 sysctl，值扫描候选 %lu 个不唯一，拒绝写入", (unsigned long)hits.count];

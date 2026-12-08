@@ -71,6 +71,23 @@ static double SFCapacity(void)
 @end
 
 @implementation SwapFixController
+- (id)readPortSwitch:(PSSpecifier *)specifier
+{
+    NSString *key = [specifier propertyForKey:@"key"];
+    if (!key.length) return @NO;
+    id v = SFPrefs()[key];
+    return v ?: [specifier propertyForKey:@"default"] ?: @NO;
+}
+- (void)writePortSwitch:(id)value specifier:(PSSpecifier *)specifier
+{
+    NSString *key = [specifier propertyForKey:@"key"];
+    if (![key isEqualToString:@"enable_apply_20f66_v114"] && ![key isEqualToString:@"swap_all_apps"]) return;
+    NSMutableDictionary *d = [SFPrefs() mutableCopy];
+    d[key] = @([value boolValue]);
+    if (![d writeToFile:SF_PREFS_PATH atomically:YES]) {
+        [self reloadSpecifiers];
+    }
+}
 - (id)specifiers
 {
     if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
@@ -80,6 +97,7 @@ static double SFCapacity(void)
 {
     (void)specifier;
     double gb = SFCapacity();
+    if (fabs(gb - 0.625) < 0.001) return @"640 MB";
     if (gb == (int)gb) return [NSString stringWithFormat:@"%d GB", (int)gb];
     return [NSString stringWithFormat:@"%.1f GB", gb];
 }
@@ -131,10 +149,10 @@ static double SFCapacity(void)
         NSMutableArray *specs = [NSMutableArray array];
         [specs addObject:[PSSpecifier emptyGroupSpecifier]];
 
-        NSArray *values = @[@0.5, @1.0, @1.5, @2.0, @3.0, @4.0];
+        NSArray *values = @[@0.625, @1.0, @1.5, @2.0, @3.0, @4.0];
         for (NSNumber *v in values) {
             PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:
-                              [NSString stringWithFormat:@"%@ GB", v]
+                              (fabs(v.doubleValue - 0.625) < 0.001 ? @"640 MB" : [NSString stringWithFormat:@"%@ GB", v])
                               target:self set:@selector(setCapacity:) get:@selector(checkedForCapacity:)
                               detail:Nil cell:PSLinkCellCell edit:Nil];
             [s setProperty:v forKey:@"sf_capacity"];
