@@ -27,8 +27,8 @@ cat "$REPORT"
 python3 - "$REPORT" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))
-expected=set("initialLoad defaultCapacity fiveCapacityChoices caseInsensitiveSearch emptySearch selectionSurvivesSearch deselection switchAction previewNavigation plistRoundTrip returnNavigation freshController".split())
+expected=set("initialLoad defaultCapacity fiveCapacityChoices caseInsensitiveSearch emptySearch selectionSurvivesSearch deselection switchAction previewNavigation plistRoundTrip returnNavigation returnModelState repeatedNavigation duplicatePushGuard searchQueryAfterReturn filteredSelectionAfterReturn freshController".split())
 assert r["passed"] is True and set(r["checks"])==expected and all(v is True for v in r["checks"].values()), r
 assert r["synthetic"] is True and r["policyApplied"] is False and r["settingsIntegration"] is False and r["physicalTapTest"] is False
-print("PASS 12 simulator controller integration checks")
+print("PASS 17 simulator controller integration checks")
 PY

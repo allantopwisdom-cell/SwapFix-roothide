@@ -19,9 +19,15 @@
             NSDictionary *checks=nil;
             @try { checks=SFRunPanelPreviewTests(nav); }
             @catch(NSException *exception) { checks=@{@"exception":@NO,@"exceptionName":exception.name}; }
-            BOOL pass=checks.count==12;
-            for(id result in checks.allValues) if (![result isKindOfClass:NSNumber.class] || ![result boolValue]) pass=NO;
-            NSDictionary *report=@{@"passed":@(pass),@"checks":checks,@"synthetic":@YES,@"policyApplied":@NO,@"settingsIntegration":@NO,@"physicalTapTest":@NO};
+            BOOL pass=checks.count==17;
+            NSMutableDictionary *normalized=[NSMutableDictionary dictionary];
+            for(NSString *key in checks) {
+                id result=checks[key];
+                BOOL ok=[result isKindOfClass:NSNumber.class] && [result boolValue];
+                normalized[key]=ok?@YES:@NO;
+                if (!ok) pass=NO;
+            }
+            NSDictionary *report=@{@"passed":(pass?@YES:@NO),@"checks":normalized,@"synthetic":@YES,@"policyApplied":@NO,@"settingsIntegration":@NO,@"physicalTapTest":@NO};
             NSData *json=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
             NSString *documents=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
             [json writeToFile:[documents stringByAppendingPathComponent:@"panel-lab-result.json"] atomically:YES];

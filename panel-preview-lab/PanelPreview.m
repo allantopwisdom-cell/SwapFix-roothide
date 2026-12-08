@@ -2,28 +2,42 @@
 #import "PanelPreview.h"
 #include "PanelModel.h"
 static NSString *S(const char *s) { return [NSString stringWithUTF8String:s]; }
-@interface SFPreviewController : UITableViewController <UISearchResultsUpdating>
+@interface SFPreviewController : UITableViewController <UISearchBarDelegate>
 - (void)showPreview;
+- (void)showPreviewAnimated:(BOOL)animated;
+- (void)refreshFilter;
 @end
 @implementation SFPreviewController {
     SFPanelModel _model;
-    UISearchController *_search;
+    UISearchBar *_search;
     NSArray<NSNumber *> *_visible;
 }
-- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+- (instancetype)init {
+    self=[super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) _model=sf_defaults();
+    return self;
+}
 - (void)viewDidLoad {
-    [super viewDidLoad]; _model=sf_defaults(); self.title=@"SwapFix 配置预览";
-    _search=[[UISearchController alloc] initWithSearchResultsController:nil];
-    _search.obscuresBackgroundDuringPresentation=NO;
-    _search.searchResultsUpdater=self; _search.searchBar.placeholder=@"搜索模拟 App";
-    _search.searchBar.accessibilityIdentifier=@"fixture-search";
-    self.navigationItem.searchController=_search; self.definesPresentationContext=YES;
+    [super viewDidLoad]; self.title=@"SwapFix 配置预览";
+    // A non-presenting search bar keeps filtering independent of navigation transitions.
+    _search=[[UISearchBar alloc] initWithFrame:CGRectMake(0,0,self.tableView.bounds.size.width,56)];
+    _search.delegate=self; _search.placeholder=@"搜索模拟 App";
+    _search.accessibilityIdentifier=@"fixture-search";
+    self.tableView.tableHeaderView=_search;
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"预览 plist" style:UIBarButtonItemStylePlain target:self action:@selector(showPreview)];
     self.navigationItem.rightBarButtonItem.accessibilityIdentifier=@"fixture-preview";
-    [self updateSearchResultsForSearchController:_search];
+    [self refreshFilter];
 }
-- (void)updateSearchResultsForSearchController:(UISearchController *)controller {
-    NSString *q=controller.searchBar.text ?: @""; NSMutableArray *items=[NSMutableArray array];
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshFilter];
+}
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    (void)searchBar; (void)searchText; [self refreshFilter];
+}
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar { [searchBar resignFirstResponder]; }
+- (void)refreshFilter {
+    NSString *q=_search.text ?: @""; NSMutableArray *items=[NSMutableArray array];
     for (NSUInteger i=0;i<SF_APP_COUNT;i++) if (!q.length || [S(SF_APP_NAMES[i]) localizedCaseInsensitiveContainsString:q] || [S(SF_APP_IDS[i]) localizedCaseInsensitiveContainsString:q]) [items addObject:@(i)];
     _visible=[items copy]; [self.tableView reloadData];
 }
@@ -61,14 +75,18 @@ static NSString *S(const char *s) { return [NSString stringWithUTF8String:s]; }
     else if(path.section==2 && path.row>=0 && (NSUInteger)path.row<_visible.count) { NSUInteger i=_visible[(NSUInteger)path.row].unsignedIntegerValue; sf_set_app(&_model,i,!_model.selected[i]); }
     [tableView reloadData];
 }
-- (void)showPreview {
+- (void)showPreview { [self showPreviewAnimated:YES]; }
+- (void)showPreviewAnimated:(BOOL)animated {
+    UINavigationController *nav=self.navigationController;
+    if (!nav || nav.topViewController!=self) return;
+    [_search resignFirstResponder];
     NSMutableArray *ids=[NSMutableArray array]; for(NSUInteger i=0;i<SF_APP_COUNT;i++) if(_model.selected[i]) [ids addObject:S(SF_APP_IDS[i])];
-    NSDictionary *payload=@{@"swap_gb":S(SF_CAPACITY_VALUES[_model.capacity]),@"swap_all_apps":@(_model.swap_all),@"protect_bids":ids};
+    NSDictionary *payload=@{@"swap_gb":S(SF_CAPACITY_VALUES[_model.capacity]),@"swap_all_apps":(_model.swap_all?@YES:@NO),@"protect_bids":ids};
     NSError *error=nil; NSData *data=[NSPropertyListSerialization dataWithPropertyList:payload format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
     NSString *xml=data?[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]:error.localizedDescription;
     UIViewController *vc=[UIViewController new]; vc.title=@"测试配置（仅预览）";
     UITextView *text=[UITextView new]; text.editable=NO; text.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular]; text.text=xml;
-    text.accessibilityIdentifier=@"fixture-xml"; vc.view=text; [self.navigationController pushViewController:vc animated:YES];
+    text.accessibilityIdentifier=@"fixture-xml"; vc.view=text; [nav pushViewController:vc animated:animated];
 }
 @end
 UIViewController *SFMakePanelPreview(void) { return [[UINavigationController alloc] initWithRootViewController:[SFPreviewController new]]; }
@@ -78,8 +96,8 @@ static NSIndexPath *IP(NSInteger section, NSInteger row) { return [NSIndexPath i
 static UITableViewCell *Cell(SFPreviewController *vc, NSInteger section, NSInteger row) { return [vc tableView:vc.tableView cellForRowAtIndexPath:IP(section,row)]; }
 static void Select(SFPreviewController *vc, NSInteger section, NSInteger row) { [vc tableView:vc.tableView didSelectRowAtIndexPath:IP(section,row)]; }
 static void Search(SFPreviewController *vc, NSString *q) {
-    UISearchController *search=vc.navigationItem.searchController;
-    search.searchBar.text=q; [vc updateSearchResultsForSearchController:search];
+    UISearchBar *search=(UISearchBar *)vc.tableView.tableHeaderView;
+    search.text=q; [vc searchBar:search textDidChange:q];
 }
 NSDictionary *SFRunPanelPreviewTests(UINavigationController *nav) {
     NSMutableDictionary *results=[NSMutableDictionary dictionary];
@@ -112,7 +130,7 @@ NSDictionary *SFRunPanelPreviewTests(UINavigationController *nav) {
     sw.on=NO; [sw sendActionsForControlEvents:UIControlEventValueChanged];
     results[@"switchAction"]=@(initialSwitch && ![(UISwitch *)Cell(vc,1,0).accessoryView isOn]);
     Select(vc,0,3);
-    [UIView setAnimationsEnabled:NO]; [vc showPreview];
+    [vc showPreviewAnimated:NO];
     UIViewController *top=nav.topViewController; [top loadViewIfNeeded];
     UITextView *text=[top.view isKindOfClass:UITextView.class]?(UITextView *)top.view:nil;
     NSData *data=[text.text dataUsingEncoding:NSUTF8StringEncoding];
@@ -120,8 +138,31 @@ NSDictionary *SFRunPanelPreviewTests(UINavigationController *nav) {
     NSDictionary *expected=@{@"swap_gb":@"3",@"swap_all_apps":@NO,@"protect_bids":@[@"example.fixture.music"]};
     results[@"previewNavigation"]=@(top!=vc && text!=nil && !text.editable);
     results[@"plistRoundTrip"]=@([p isKindOfClass:NSDictionary.class] && [p isEqual:expected]);
-    [nav popViewControllerAnimated:NO]; [UIView setAnimationsEnabled:YES];
-    results[@"returnNavigation"]=@(nav.topViewController==vc && Cell(vc,0,3).accessoryType==UITableViewCellAccessoryCheckmark && Cell(vc,2,3).accessoryType==UITableViewCellAccessoryCheckmark);
+    UIViewController *popped=[nav popViewControllerAnimated:NO];
+    results[@"returnNavigation"]=@(popped==top && nav.topViewController==vc && nav.viewControllers.count==1);
+    results[@"returnModelState"]=@(Cell(vc,0,3).accessoryType==UITableViewCellAccessoryCheckmark &&
+        Cell(vc,2,3).accessoryType==UITableViewCellAccessoryCheckmark && ![(UISwitch *)Cell(vc,1,0).accessoryView isOn]);
+    BOOL repeated=YES;
+    for(NSUInteger i=0;i<3;i++) {
+        [vc showPreviewAnimated:NO];
+        UIViewController *child=nav.topViewController;
+        repeated &= child!=vc && nav.viewControllers.count==2;
+        [nav popViewControllerAnimated:NO];
+        repeated &= nav.topViewController==vc && nav.viewControllers.count==1;
+    }
+    results[@"repeatedNavigation"]=@(repeated);
+    Search(vc,@"mUsIc");
+    [vc showPreviewAnimated:NO];
+    UIViewController *child=nav.topViewController;
+    [vc showPreviewAnimated:NO];
+    results[@"duplicatePushGuard"]=@(child!=vc && nav.topViewController==child && nav.viewControllers.count==2);
+    [nav popViewControllerAnimated:NO];
+    UISearchBar *bar=(UISearchBar *)vc.tableView.tableHeaderView;
+    results[@"searchQueryAfterReturn"]=@([bar.text isEqualToString:@"mUsIc"] &&
+        [vc tableView:vc.tableView numberOfRowsInSection:2]==1);
+    results[@"filteredSelectionAfterReturn"]=@(Cell(vc,2,0).accessoryType==UITableViewCellAccessoryCheckmark &&
+        [Cell(vc,2,0).detailTextLabel.text isEqualToString:@"example.fixture.music"]);
+    Search(vc,@"");
     SFPreviewController *fresh=[SFPreviewController new]; [fresh loadViewIfNeeded];
     results[@"freshController"]=@(Cell(fresh,0,2).accessoryType==UITableViewCellAccessoryCheckmark &&
         Cell(fresh,2,3).accessoryType==UITableViewCellAccessoryNone && [(UISwitch *)Cell(fresh,1,0).accessoryView isOn]);
