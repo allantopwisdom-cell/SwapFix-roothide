@@ -41,8 +41,11 @@
   机器核对（check-device-output.cjs）判定「全部一致」。
 - jbroot：Shared/AppGroup 布局（已加入 v1.1.2 探测）；daemon 实际经
   Bundle/Application/.jbroot-7BA6AD66970371F3 加载成功。
-- 写入验证（--enable + §八）：**待用户回传输出**（v1.1.2 的 --enable 曾触发 N20 崩溃，
-  已由 v1.1.3 修复，见 docs/REVIEWS/review-3-device-findings.md）。
+- 写入验证（--enable + §八）：**✅ 完成**（2026-12-08 11:41–12:04，v1.1.3）——14 项写入类参数全部
+  内核回读/ sysctl 命中目标（config=16、阈值=UINT64_MAX、swap_all=1、ratio=0、band=40、
+  min_procs=0、pages_min=64、pages_max=INT_MAX、procs_max=32、demotions=4、idle×2=0、
+  budget best-effort）；两轮 apply 日志 0 个 [!!]；vm_config/freeze_enabled 为设计内跳过；
+  详见 docs/DEVICE-VERIFICATION-20F66.md §0.3。
 
 ## 4. 逆向基线（docs/REVERSE/）
 
