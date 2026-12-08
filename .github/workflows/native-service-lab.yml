@@ -33,3 +33,32 @@ jobs:
       - name: Run native integration tests
         run: |
           python3 native-service-lab/test_integration.py "$RUNNER_TEMP/plist-adapter"
+  ios-compile-contract:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile iOS device objects only
+        run: |
+          python3 native-service-lab/extract_parser.py native-diagnostic/main.m "$RUNNER_TEMP/rc1_parser.inc"
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos --show-sdk-version
+          for ARCH in arm64 arm64e; do
+            xcrun --sdk iphoneos clang -target "$ARCH-apple-ios16.0" -isysroot "$SDK" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -DSERVICE_MODEL_LIBRARY -c native-service-lab/service_model.c -o "$RUNNER_TEMP/model-$ARCH.o"
+            xcrun --sdk iphoneos clang -target "$ARCH-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -Wall -Wextra -Werror -I"$RUNNER_TEMP" -c native-service-lab/ios_compile_only.m -o "$RUNNER_TEMP/parser-$ARCH.o"
+            SUB=0
+            if [ "$ARCH" = arm64e ]; then SUB=2; fi
+            python3 native-service-lab/verify_object.py "$RUNNER_TEMP/model-$ARCH.o" "$SUB"
+            python3 native-service-lab/verify_object.py "$RUNNER_TEMP/parser-$ARCH.o" "$SUB"
+          done
+  package-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify inert DEB contract fixtures
+        run: python3 native-service-lab/test_package_contract.py

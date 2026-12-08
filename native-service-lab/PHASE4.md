@@ -1,0 +1,12 @@
+# Phase 4 — iOS compile compatibility and static package contract
+
+Phase 3 baseline a0c5b886ed277af6ebfe26df6878edf633de3d91, CI 48054892788 passed 10 C and 13 macOS integration tests. RC1 remains frozen and no existing device artifact is modified.
+
+## iOS SDK compatibility
+Compile the shared C state model as a library object and an isolated Objective-C translation unit that calls the exact RC1 pure parser (hash checked by existing extractor). Build arm64 and arm64e with the runner's actual iPhoneOS SDK, deployment target iOS 16.0. Verify Mach-O CPU/subtype, MH_OBJECT and LC_BUILD_VERSION platform/minimum deployment. Four object checks expected. No linkage into an executable, no code signing or installable iOS build. The macOS adapter remains host-only. This tests SDK compilation, not iOS 16.5 runtime, launchd, RootHide path access, or privilege compatibility. No device or system interfaces added.
+
+## Static package contract
+The synthetic archive uses com.swapfix.servicecontract.fixture, version 1.2.0~contract1, iphoneos-arm64e metadata, one inert documentation file and firmware dependency. It is strictly a host test fixture, not an installable service deliverable. No scripts, service file, executable, extra permissions, Python runtime dependency, or package replacement relationship. The validator inspects archive members without executing scripts and requires exact paths, fields, ownership, safe modes and inert content. Negative tests cover legacy/RC1 ID collision, Python dependency, Replaces, maintainer script, extra service payload marker, executable/symlink, altered content and extra control member. Extraction/cleanup test operates only on a temporary host directory, verifies unrelated file preserved. Not actual dpkg installation/upgrade/uninstall. No fixture DEB published as an artifact.
+
+## Future service release gates
+A real service would require separately authorized original-panel distribution, actual service-context configuration access, explicit lifecycle and packaging tests on the intended platform, and verified policy/rollback behavior. Historical configuration is data only. Direct Swap EPERM remains unresolved; don't bypass access restrictions or treat the configured value as actual capacity. No automatic service or kernel writes are implemented. Tests: existing 23 methods, 12 package-contract methods, four compile-object checks. CI results pending. No phone action required.
