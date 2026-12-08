@@ -1,0 +1,18 @@
+name: Native service laboratory
+on:
+  push:
+    branches: [native-service-lab]
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and run isolated model tests
+        run: |
+          cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror native-service-lab/service_model.c -o /tmp/swapfix-service-model
+          python3 native-service-lab/test_service.py /tmp/swapfix-service-model
