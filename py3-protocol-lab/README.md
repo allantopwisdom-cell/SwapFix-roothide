@@ -1,0 +1,2 @@
+# Py3 protocol phase 2
+Independent host-only configuration validation. No original privileged code, installation, live preferences, service or memory policy. Pinned Phase 1 Python checker blob f2d9e6209ee60521516b00bf1438e2736bfe8d15 and the exact previously reconstructed Foundation serializer are checked in CI. Actual Objective-C serializer emits 320 XML/binary synthetic plist cases for the Python checker. No DEB. This test does not establish device Settings integration or actual policy support.

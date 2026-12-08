@@ -1,0 +1,25 @@
+name: Py3 protocol laboratory
+on:
+  push:
+    branches: [py3-protocol-lab]
+permissions:
+  contents: read
+jobs:
+  foundation:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify pinned input sources and compile Foundation serializer
+        run: |
+          test "$(git hash-object py3-protocol-lab/py3/py3_check.py)" = f2d9e6209ee60521516b00bf1438e2736bfe8d15
+          test "$(git hash-object panel-preview-lab/PanelPayload.m)" = c7efe4eb08db826006ec61e0d0ebcc20f91025ed
+          test "$(git hash-object panel-preview-lab/PanelPayload.h)" = 95c21de5837c59d690170f6fc0fd5d5509246115
+          test "$(git hash-object panel-preview-lab/PanelModel.c)" = a7ee9dd399109fa1360f9a8833db270fa1d9e5ad
+          test "$(git hash-object panel-preview-lab/PanelModel.h)" = 44e59c0bebe2d1b81fb43a88c5954ecaca8267df
+          clang -std=c11 -Wall -Wextra -Werror -c panel-preview-lab/PanelModel.c -o "$RUNNER_TEMP/model.o"
+          clang -fobjc-arc -Wall -Wextra -Werror -Ipanel-preview-lab -framework Foundation panel-preview-lab/PanelPayload.m py3-protocol-lab/emit_foundation.m "$RUNNER_TEMP/model.o" -o "$RUNNER_TEMP/payload-emitter"
+      - name: Cross-language protocol matrix
+        run: python3 py3-protocol-lab/test_contract.py foundation "$RUNNER_TEMP/payload-emitter"
