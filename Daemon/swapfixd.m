@@ -150,12 +150,17 @@ static NSDictionary *LoadPrefs(void)
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:gPrefsPath];
     if (!d) return @{};
     if (!d[@"protect_bids"]) {
-        NSArray *backup = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:gBackupPath]
-                                                          options:0 error:nil];
-        if ([backup isKindOfClass:[NSArray class]]) {
-            NSMutableDictionary *m = [d mutableCopy];
-            m[@"protect_bids"] = backup;
-            d = m;
+        // N20 修复：备份文件不存在时 dataWithContentsOfFile 返回 nil，
+        // 直接交给 NSJSONSerialization 会抛 "data parameter is nil" 异常
+        // （真机 --enable 崩溃：2026-12-08 11:28 实测）。必须先判空。
+        NSData *backupData = [NSData dataWithContentsOfFile:gBackupPath];
+        if (backupData.length > 0) {
+            NSArray *backup = [NSJSONSerialization JSONObjectWithData:backupData options:0 error:nil];
+            if ([backup isKindOfClass:[NSArray class]]) {
+                NSMutableDictionary *m = [d mutableCopy];
+                m[@"protect_bids"] = backup;
+                d = m;
+            }
         }
     }
     return d;

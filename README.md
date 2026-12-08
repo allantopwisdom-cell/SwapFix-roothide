@@ -50,7 +50,7 @@ git clone --recurse-submodules https://github.com/roothide/theos.git
 export THEOS="$(pwd)/theos"
 mkdir -p "$THEOS/sdks" && cp -R <path>/iPhoneOS16.5.sdk "$THEOS/sdks/"
 sh build.sh roothide
-# 产物：packages/roothide/com.gavin.swapfix_1.1.2_iphoneos-arm64e.deb
+# 产物：packages/roothide/com.gavin.swapfix_1.1.3_iphoneos-arm64e.deb
 # （roothide 方案：裸路径载荷，无 -roothide 后缀；安装时由 rootHide 路径重定向落到 jbroot）
 ```
 

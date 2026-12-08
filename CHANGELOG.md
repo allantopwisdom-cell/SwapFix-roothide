@@ -1,5 +1,13 @@
 # SwapFix roothide 移植版 — 变更记录
 
+## v1.1.3（2026-12-08）— 真机 --enable 崩溃热修复
+
+- **N20 修复（P0，真机实测发现）**：偏好文件存在但尚无 `protect_bids` 且备份文件不存在时，
+  `LoadPrefs` 把 nil 交给 NSJSONSerialization 抛 `data parameter is nil`，导致
+  `swapfixd --enable` 崩溃（2026-12-08 11:28 本机复现），KeepAlive 下会崩溃循环；
+- 修复：备份恢复分支先判空（`backupData.length > 0` 才解析）；
+- 用户设备上已存在的 enable_apply 开关在升级后会被 daemon 自动应用一次（写前校验不变）。
+
 ## v1.1.2（2026-12-08）
 
 - 基于本机实测（2026-12-08，NewTerm）：确认 iPhone15,3 / 20F66 / libjailbreak 516,944B；
