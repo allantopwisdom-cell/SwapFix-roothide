@@ -7,7 +7,15 @@
 #include <poll.h>
 #include <unistd.h>
 #include <errno.h>
+#include <time.h>
+#include <stdint.h>
 
+/* Host fixture deadline; not a production daemon scheduler. */
+static int64_t monotonic_ms(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) return -1;
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 static volatile sig_atomic_t stopped = 0;
 static void on_stop(int sig) { stopped = sig; }
 static int status(const char *state, unsigned seq, unsigned failures, const char *reason,
@@ -17,8 +25,15 @@ static int status(const char *state, unsigned seq, unsigned failures, const char
         "{\"state\":\"%s\",\"sequence\":%u,\"consecutiveFailures\":%u,\"reason\":\"%s\",\"configurationRevision\":%u,\"configurationChanges\":%u,\"synthetic\":true,\"policyApplied\":false,\"automaticService\":false}\n",
         state, seq, failures, reason, revision, changes);
     if (n < 0 || (size_t)n >= sizeof output) return 0;
-    if (sink && !sink(output, (size_t)n)) return 0;
-    return fwrite(output, 1, (size_t)n, stdout) == (size_t)n && fflush(stdout) == 0;
+    if (sink && !sink(output, (size_t)n)) {
+        fprintf(stderr, "status_sink_failed sequence=%u\n", seq);
+        return 0;
+    }
+    if (fwrite(output, 1, (size_t)n, stdout) != (size_t)n || fflush(stdout) != 0) {
+        fprintf(stderr, "status_output_failed sequence=%u\n", seq);
+        return 0;
+    }
+    return 1;
 }
 int service_model_run(size_t max_line, ModelClassifier classify, ModelStatusSink sink) {
     if (!classify || max_line < 2 || max_line > 1400000) return 2;
@@ -29,12 +44,21 @@ int service_model_run(size_t max_line, ModelClassifier classify, ModelStatusSink
     sa.sa_handler = on_stop;
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGINT, &sa, NULL) || sigaction(SIGTERM, &sa, NULL)) { free(line); return 1; }
+    struct sigaction ignore = {0};
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    if (sigaction(SIGPIPE, &ignore, NULL)) { free(line); return 1; }
+    int64_t start = monotonic_ms();
+    if (start < 0) { free(line); return 1; }
     unsigned seq = 0, failures = 0, revision = 0, changes = 0;
     int ready = 0, seen_valid = 0, code = 0;
     const char *reason = "eof";
     size_t used = 0;
     if (!status("starting", seq++, failures, "manual_test", revision, changes, sink)) { free(line); return 1; }
     while (!stopped && seq <= 100) {
+        int64_t now = monotonic_ms();
+        if (now < 0) { code = 1; reason = "clock_error"; break; }
+        if (now - start >= 3000) { code = 4; reason = "fixture_deadline"; break; }
         struct pollfd input = {STDIN_FILENO, POLLIN, 0};
         int rc = poll(&input, 1, 100);
         if (stopped) break;

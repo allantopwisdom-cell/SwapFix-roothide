@@ -91,5 +91,35 @@ class Lifecycle(unittest.TestCase):
                         p.kill()
                         p.communicate(timeout=5)
 
+    def test_idle_deadline(self):
+        p = subprocess.Popen([BIN, '--simulate'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(json.loads(p.stdout.readline())['state'], 'starting')
+            p.wait(timeout=6)
+            out, err = p.communicate(timeout=2)
+            self.assertEqual(p.returncode, 4, err)
+            self.assertEqual(json.loads(out.splitlines()[-1])['reason'], 'fixture_deadline')
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate(timeout=2)
+
+    def test_closed_output(self):
+        p = subprocess.Popen([BIN, '--simulate'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(json.loads(p.stdout.readline())['state'], 'starting')
+            p.stdout.close()
+            p.stdin.write('valid\n')
+            p.stdin.flush()
+            p.wait(timeout=5)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn('status_output_failed', p.stderr.read())
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=2)
+            p.stdin.close()
+            p.stderr.close()
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
