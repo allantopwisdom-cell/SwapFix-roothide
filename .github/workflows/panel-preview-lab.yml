@@ -33,7 +33,9 @@ jobs:
             xcrun --sdk iphoneos clang -target "$ARCH-apple-ios16.0" -isysroot "$SDK" -std=c11 -Wall -Wextra -Werror -c panel-preview-lab/PanelModel.c -o "$RUNNER_TEMP/panel-model-$ARCH.o"
             xcrun --sdk iphoneos clang -target "$ARCH-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -c panel-preview-lab/PanelPreview.m -o "$RUNNER_TEMP/panel-ui-$ARCH.o"
             python3 native-service-lab/verify_object.py "$RUNNER_TEMP/panel-model-$ARCH.o" "$SUB"
+            xcrun --sdk iphoneos clang -target "$ARCH-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -Wall -Wextra -Werror -c panel-preview-lab/PanelPayload.m -o "$RUNNER_TEMP/panel-payload-$ARCH.o"
             python3 native-service-lab/verify_object.py "$RUNNER_TEMP/panel-ui-$ARCH.o" "$SUB"
+            python3 native-service-lab/verify_object.py "$RUNNER_TEMP/panel-payload-$ARCH.o" "$SUB"
           done
   simulator:
     runs-on: macos-15
@@ -44,3 +46,16 @@ jobs:
           persist-credentials: false
       - name: Build and run ordinary simulator App
         run: bash panel-preview-lab/run_simulator.sh
+  payload-contract:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile exact frozen parser and shared preview serializer
+        run: |
+          python3 native-service-lab/extract_parser.py native-diagnostic/main.m "$RUNNER_TEMP/rc1_parser.inc"
+          clang -std=c11 -Wall -Wextra -Werror -c panel-preview-lab/PanelModel.c -o "$RUNNER_TEMP/payload-model.o"
+          clang -fobjc-arc -Wall -Wextra -Werror -I"$RUNNER_TEMP" -framework Foundation -framework CoreFoundation panel-preview-lab/PanelPayload.m panel-preview-lab/test_payload.m "$RUNNER_TEMP/payload-model.o" -o "$RUNNER_TEMP/payload-contract"
+          "$RUNNER_TEMP/payload-contract"

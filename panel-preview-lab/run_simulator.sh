@@ -7,7 +7,7 @@ cp "$ROOT/Info.plist" "$APP/Info.plist"
 SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 ARCH="$(uname -m)"
 xcrun --sdk iphonesimulator clang -target "$ARCH-apple-ios16.0-simulator" -isysroot "$SDK" -Wall -Wextra -Werror -std=c11 -c "$ROOT/PanelModel.c" -o "$RUNNER_TEMP/panelmodel.o"
-xcrun --sdk iphonesimulator clang -target "$ARCH-apple-ios16.0-simulator" -isysroot "$SDK" -Wall -Wextra -Werror -Wno-deprecated-declarations -fobjc-arc -framework UIKit -framework Foundation "$ROOT/PanelPreview.m" "$ROOT/AppMain.m" "$RUNNER_TEMP/panelmodel.o" -o "$APP/PanelLab"
+xcrun --sdk iphonesimulator clang -target "$ARCH-apple-ios16.0-simulator" -isysroot "$SDK" -Wall -Wextra -Werror -Wno-deprecated-declarations -fobjc-arc -framework UIKit -framework Foundation "$ROOT/PanelPreview.m" "$ROOT/PanelPayload.m" "$ROOT/AppMain.m" "$RUNNER_TEMP/panelmodel.o" -o "$APP/PanelLab"
 codesign --force --sign - "$APP"
 DEVICE="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; rows=[x for k,v in d.items() if ".iOS-" in k for x in v if x["name"].startswith("iPhone") and x.get("isAvailable",False)]; assert rows,"No available iPhone simulator"; print(next((x for x in rows if x["state"]=="Booted"),rows[-1])["udid"])')"
 if ! xcrun simctl boot "$DEVICE"; then echo "Boot command returned nonzero; bootstatus will verify."; fi

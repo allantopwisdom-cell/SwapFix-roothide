@@ -1,6 +1,7 @@
 /* Independent UIKit preview. No injection, daemon, actual preference access or policy. */
 #import "PanelPreview.h"
 #include "PanelModel.h"
+#import "PanelPayload.h"
 static NSString *S(const char *s) { return [NSString stringWithUTF8String:s]; }
 @interface SFPreviewController : UITableViewController <UISearchBarDelegate>
 - (void)showPreview;
@@ -80,9 +81,7 @@ static NSString *S(const char *s) { return [NSString stringWithUTF8String:s]; }
     UINavigationController *nav=self.navigationController;
     if (!nav || nav.topViewController!=self) return;
     [_search resignFirstResponder];
-    NSMutableArray *ids=[NSMutableArray array]; for(NSUInteger i=0;i<SF_APP_COUNT;i++) if(_model.selected[i]) [ids addObject:S(SF_APP_IDS[i])];
-    NSDictionary *payload=@{@"swap_gb":S(SF_CAPACITY_VALUES[_model.capacity]),@"swap_all_apps":(_model.swap_all?@YES:@NO),@"protect_bids":ids};
-    NSError *error=nil; NSData *data=[NSPropertyListSerialization dataWithPropertyList:payload format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
+    NSError *error=nil; NSData *data=SFEncodePreview(&_model,NSPropertyListXMLFormat_v1_0,&error);
     NSString *xml=data?[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]:error.localizedDescription;
     UIViewController *vc=[UIViewController new]; vc.title=@"测试配置（仅预览）";
     UITextView *text=[UITextView new]; text.editable=NO; text.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular]; text.text=xml;
