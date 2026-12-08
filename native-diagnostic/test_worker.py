@@ -96,3 +96,14 @@ for sig in (signal.SIGINT, signal.SIGTERM):
         if p.poll() is None:
             p.kill()
             p.communicate(timeout=5)
+
+
+# Host is not the target iPhone. The consolidated command must fail the target
+# gate, with neither worker nor fixture started, and preserve explicit scope.
+r = subprocess.run([binary, "--acceptance", "2", "1"], capture_output=True, text=True, timeout=15)
+s = json.loads(r.stdout)
+assert r.returncode == 3 and s["acceptanceExitCode"] == 3, (r.returncode,s)
+assert s["selfTestPassed"] and not s["readOnlyIntegrationPassed"], s
+assert s["liveWorkerExit"] == -1 and s["temporaryFixtureExit"] == -1, s
+assert not s["kernelWritePerformed"] and not s["policyVerified"] and not s["fullNativeReplacement"], s
+print("PASS acceptance: non-target early stop")
