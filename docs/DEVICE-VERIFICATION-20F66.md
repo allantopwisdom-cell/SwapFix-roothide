@@ -22,6 +22,40 @@ ls -d /var/jb                   → /var/jb
 - **适配修正**：本机 jbroot 位于 `Shared/AppGroup`（容器组布局），非 `Bundle/Application`。
   v1.1.1 的 jbroot 探测（sf_kernel.m jbrootCandidates / swapfixd.m SetupPaths）已加入
   `/var/containers/Shared/AppGroup/.jbroot-*` 优先匹配；`/var/jb` 别名仍在候选列表兜底。
+- 实测 daemon 实际加载路径：`/var/containers/Bundle/Application/.jbroot-7BA6AD66970371F3/basebin/libjailbreak.dylib`
+  （两个 .jbroot-* 均存在；Bundle/Application 版可用，AppGroup 版为 shell 视图）。
+
+## 0.1 本机 --probe 实测（2026-12-08 11:07，native daemon，只读）
+
+```
+device=iPhone15,3  osversion=20F66
+libjailbreak=/var/containers/Bundle/Application/.jbroot-7BA6AD66970371F3/basebin/libjailbreak.dylib
+kernel base=0xfffffff0225f0000  slide=0x1b5e4000  writable=1
+vm.swapusage: total=128.0MB used=12.9MB free=116.0MB page=16384
+```
+
+已定位参数（地址均落在数据段；值 = 20F66 参考值，逐项一致）：
+
+| 参数 | 地址 | 段 | 当前= |
+|---|---|---|---|
+| swap_triple | 0xfffffff025a16290 | __DATA.__common | 256（reclaim=870, minimum=665） |
+| swap_config | 0xfffffff025a16200 | __DATA.__common | 5（layout-verified @triple-0x90, files=1, pinned=0, disk=5） |
+| swap_all_apps | 0xfffffff025a53b88 | __DATA.__common | 0 |
+| freeze_ratio | 0xfffffff0259f5800 | __DATA.__data | 2 |
+| freeze_cand_band | 0xfffffff0259f5a38 | __DATA.__data | 20 |
+| freeze_procs_max | 0xfffffff025a55xxx | __DATA.__common | 20 |
+| freeze_demotions | 0xfffffff025a53a5c | __DATA.__common | 2（值扫描唯一命中） |
+| freeze_budget | 0xfffffff025a53a50 | __DATA.__common | 233511 |
+| freeze_pages_min / max / min_processes | （截图被裁，但计划行「将 512→64 / 196608→INT_MAX / 4→0」仅在校验通过后出现） | __DATA | 512 / 196608 / 4 |
+
+- freeze_enabled：[--] 由 handler 动态计算（arg1=0），符合设计（仅探测不写）；
+- vm_config：[--] 候选不唯一（16 个）拒绝写入，符合安全模型（默认关闭，无影响）；
+- 计划（probe 模式未写入）：config 5→16（2048MB）、回收阈值/下限→UINT64_MAX、
+  swap_all 0→1、ratio 2→0、band 20→40、min_procs 4→0、pages_min 512→64、
+  pages_max 196608→INT_MAX、procs_max 20→32、demotions 2→4、budget 233511→0x7fffffff（best-effort）、
+  idle 10→0 ×2——与移植指南 §三 目标表完全一致，无 [!!]。
+- 自动核对器判定：**全部一致**（check-device-output.cjs，含计划行等价证据）。
+
 
 
 ## 1. 内核结构事实（20F66 实测，与 16.1.1/17.x 的差异）
