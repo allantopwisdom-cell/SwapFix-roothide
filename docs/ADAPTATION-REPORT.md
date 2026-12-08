@@ -1,6 +1,6 @@
 # SwapFix 综合适配报告（iPhone15,3 / 20F66 / Dopamine rootHide 3.0.13-30）
 
-> 生成：2026-12-08　目标版本：v1.1.2（GitHub: allantopwisdom-cell/SwapFix-roothide）
+> 生成：2026-12-08　目标版本：v1.1.3（GitHub: allantopwisdom-cell/SwapFix-roothide）
 > 本报告汇总：移植指南清单 → 源码映射 → 本机真机证据 → 逆向基线 → 待办。
 > 明细见：docs/PARAM-CONTRACT-20F66.md、docs/DEVICE-VERIFICATION-20F66.md、
 > docs/REVIEWS/、docs/REVERSE/。
@@ -41,7 +41,8 @@
   机器核对（check-device-output.cjs）判定「全部一致」。
 - jbroot：Shared/AppGroup 布局（已加入 v1.1.2 探测）；daemon 实际经
   Bundle/Application/.jbroot-7BA6AD66970371F3 加载成功。
-- 写入验证（--enable + §八）：**待用户回传输出**。
+- 写入验证（--enable + §八）：**待用户回传输出**（v1.1.2 的 --enable 曾触发 N20 崩溃，
+  已由 v1.1.3 修复，见 docs/REVIEWS/review-3-device-findings.md）。
 
 ## 4. 逆向基线（docs/REVERSE/）
 
