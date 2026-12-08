@@ -8,6 +8,9 @@
 //
 
 #import <UIKit/UIKit.h>
+#include <roothide.h>
+#include <sys/sysctl.h>
+#include <math.h>
 
 @interface PSListController : UIViewController {
 @protected
@@ -18,6 +21,7 @@
 - (id)specifierForID:(NSString *)id;
 - (void)reloadSpecifier:(id)specifier animated:(BOOL)animated;
 - (void)reloadSpecifiers;
+@property(nonatomic,retain) UITableView *tableView;
 @end
 
 @interface PSSpecifier : NSObject
@@ -47,14 +51,22 @@
 - (NSArray *)allInstalledApplications;
 @end
 
-#define PSLinkCellCell 1
+#define PSSwitchCellType 6
 #define PSGroupCellCell 0
 
-static NSString *SF_PREFS_PATH = @"/var/mobile/Library/Preferences/com.gavin.swapfix.plist";
+static NSString *SFPrefsPath(void) { return jbroot(@"/var/mobile/Library/Preferences/com.gavin.swapfix.plist"); }
+static BOOL SFSavePrefs(NSDictionary *d, UIViewController *owner) {
+    NSString *path = SFPrefsPath();
+    if (path.length && [d writeToFile:path atomically:YES]) return YES;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法保存设置" message:@"请检查配置路径与权限。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+    if (!owner.presentedViewController) [owner presentViewController:alert animated:YES completion:nil];
+    return NO;
+}
 
 static NSDictionary *SFPrefs(void)
 {
-    return [NSDictionary dictionaryWithContentsOfFile:SF_PREFS_PATH] ?: @{};
+    return [NSDictionary dictionaryWithContentsOfFile:SFPrefsPath()] ?: @{};
 }
 
 static double SFCapacity(void)
@@ -68,6 +80,8 @@ static double SFCapacity(void)
 @interface SwapFixController : PSListController
 - (NSString *)capacityValue:(PSSpecifier *)specifier;
 - (NSString *)statusFooter:(PSSpecifier *)specifier;
+@property(nonatomic,strong) NSTimer *refreshTimer;
+@property(nonatomic,strong) UILabel *swapHeader;
 @end
 
 @implementation SwapFixController
@@ -84,7 +98,7 @@ static double SFCapacity(void)
     if (![key isEqualToString:@"enable_apply_20f66_v114"] && ![key isEqualToString:@"swap_all_apps"]) return;
     NSMutableDictionary *d = [SFPrefs() mutableCopy];
     d[key] = @([value boolValue]);
-    if (![d writeToFile:SF_PREFS_PATH atomically:YES]) {
+    if (!SFSavePrefs(d, self)) {
         [self reloadSpecifiers];
     }
 }
@@ -105,7 +119,7 @@ static double SFCapacity(void)
 {
     (void)specifier;
     // 与 daemon 写状态文件同路径（rootHide 下 /var/mobile 已重定向到 jbroot）
-    NSString *path = @"/var/mobile/Library/Preferences/swapfix.status.json";
+    NSString *path = jbroot(@"/var/mobile/Library/Preferences/swapfix.status.json");
     NSData *d = [NSData dataWithContentsOfFile:path];
     if (!d.length) return @"尚未运行过探测。请在新终端执行 /var/jb/usr/local/bin/swapfixd --probe。";
     NSDictionary *s = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
@@ -128,10 +142,32 @@ static double SFCapacity(void)
     }
     return out;
 }
-- (void)viewWillAppear:(BOOL)animated
-{
+- (void)refreshSwapHeader {
+    struct { uint64_t total, avail, used; uint32_t pagesize; int32_t encrypted; } u = {0};
+    size_t len = sizeof(u);
+    BOOL ok = sysctlbyname("vm.swapusage", &u, &len, NULL, 0) == 0 && len == sizeof(u);
+    self.swapHeader.text = ok ? [NSString stringWithFormat:@"Swap 用量 %.1f / %.1f MB\n可用 %.1f MB", u.used/1048576.0, u.total/1048576.0, u.avail/1048576.0] : @"Swap 用量暂不可读取";
+}
+- (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self reloadSpecifiers];   // 从子页返回时刷新容量/状态显示
+    [self reloadSpecifiers];
+    UITableView *table = self.tableView;
+    if (table) {
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(table.bounds), 70)];
+        label.numberOfLines = 2;
+        label.textAlignment = NSTextAlignmentCenter;
+        label.textColor = UIColor.secondaryLabelColor;
+        self.swapHeader = label;
+        table.tableHeaderView = label;
+    }
+    [self refreshSwapHeader];
+    [self.refreshTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer) { [weakSelf refreshSwapHeader]; }];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [self.refreshTimer invalidate]; self.refreshTimer = nil;
+    [super viewWillDisappear:animated];
 }
 @end
 
@@ -139,7 +175,7 @@ static double SFCapacity(void)
 
 @interface SwapFixCapacityPicker : PSListController
 - (NSNumber *)checkedForCapacity:(PSSpecifier *)specifier;
-- (void)setCapacity:(PSSpecifier *)specifier;
+- (void)setCapacity:(id)value specifier:(PSSpecifier *)specifier;
 @end
 
 @implementation SwapFixCapacityPicker
@@ -149,12 +185,12 @@ static double SFCapacity(void)
         NSMutableArray *specs = [NSMutableArray array];
         [specs addObject:[PSSpecifier emptyGroupSpecifier]];
 
-        NSArray *values = @[@0.625, @1.0, @1.5, @2.0, @3.0, @4.0];
+        NSArray *values = @[@0.625, @1.0, @2.0, @3.0, @4.0];
         for (NSNumber *v in values) {
             PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:
                               (fabs(v.doubleValue - 0.625) < 0.001 ? @"640 MB" : [NSString stringWithFormat:@"%@ GB", v])
-                              target:self set:@selector(setCapacity:) get:@selector(checkedForCapacity:)
-                              detail:Nil cell:PSLinkCellCell edit:Nil];
+                              target:self set:@selector(setCapacity:specifier:) get:@selector(checkedForCapacity:)
+                              detail:Nil cell:PSSwitchCellType edit:Nil];
             [s setProperty:v forKey:@"sf_capacity"];
             [s setProperty:[NSString stringWithFormat:@"cap_%@", v] forKey:@"identifier"];
             [specs addObject:s];
@@ -173,21 +209,25 @@ static double SFCapacity(void)
     double cap = [[specifier propertyForKey:@"sf_capacity"] doubleValue];
     return @(fabs(SFCapacity() - cap) < 0.01);
 }
-- (void)setCapacity:(PSSpecifier *)specifier
+- (void)setCapacity:(id)value specifier:(PSSpecifier *)specifier
 {
+    if (![value boolValue]) { [self reloadSpecifiers]; return; }
     double cap = [[specifier propertyForKey:@"sf_capacity"] doubleValue];
     NSMutableDictionary *d = [SFPrefs() mutableCopy];
     d[@"swap_gb"] = @(cap);
-    [d writeToFile:SF_PREFS_PATH atomically:YES];
+    SFSavePrefs(d, self);
     [self reloadSpecifiers];
 }
 @end
 
 #pragma mark - 保护 App 选择
 
-@interface SwapFixAppPicker : PSListController
+@interface SwapFixAppPicker : PSListController <UISearchResultsUpdating>
+@property(nonatomic,copy) NSString *query;
+@property(nonatomic,strong) UISearchController *appSearch;
+@property(nonatomic,copy) NSArray *installedApps;
 - (NSNumber *)checkedForApp:(PSSpecifier *)specifier;
-- (void)toggleApp:(PSSpecifier *)specifier;
+- (void)setAppValue:(id)value specifier:(PSSpecifier *)specifier;
 @end
 
 @implementation SwapFixAppPicker
@@ -241,6 +281,21 @@ static NSArray *SFInstalledApps(void)
     return out;
 }
 
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.appSearch = [[UISearchController alloc] initWithSearchResultsController:nil];
+    self.appSearch.searchResultsUpdater = self;
+    self.appSearch.obscuresBackgroundDuringPresentation = NO;
+    self.appSearch.searchBar.placeholder = @"搜索 App";
+    self.navigationItem.searchController = self.appSearch;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.definesPresentationContext = YES;
+}
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
+    self.query = searchController.searchBar.text ?: @"";
+    _specifiers = nil;
+    [self reloadSpecifiers];
+}
 - (id)specifiers
 {
     if (!_specifiers) {
@@ -250,10 +305,12 @@ static NSArray *SFInstalledApps(void)
                     forKey:@"footerText"];
         [specs addObject:group];
 
-        for (NSDictionary *app in SFInstalledApps()) {
+        if (!self.installedApps) self.installedApps = SFInstalledApps();
+        for (NSDictionary *app in self.installedApps) {
+            if (self.query.length && ![app[@"name"] localizedCaseInsensitiveContainsString:self.query] && ![app[@"bid"] localizedCaseInsensitiveContainsString:self.query]) continue;
             PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:app[@"name"]
-                              target:self set:@selector(toggleApp:) get:@selector(checkedForApp:)
-                              detail:Nil cell:PSLinkCellCell edit:Nil];
+                              target:self set:@selector(setAppValue:specifier:) get:@selector(checkedForApp:)
+                              detail:Nil cell:PSSwitchCellType edit:Nil];
             [s setProperty:app[@"bid"] forKey:@"sf_bid"];
             [s setProperty:[@"app_" stringByAppendingString:app[@"bid"]] forKey:@"identifier"];
             [specs addObject:s];
@@ -275,15 +332,16 @@ static NSArray *SFInstalledApps(void)
     return @([[self protectedBids] containsObject:bid]);
 }
 
-- (void)toggleApp:(PSSpecifier *)specifier
+- (void)setAppValue:(id)value specifier:(PSSpecifier *)specifier
 {
     NSString *bid = [specifier propertyForKey:@"sf_bid"];
     NSMutableArray *bids = [[self protectedBids] mutableCopy];
-    if ([bids containsObject:bid]) [bids removeObject:bid];
-    else [bids addObject:bid];
+    if (!bid.length) return;
+    if (![value boolValue]) [bids removeObject:bid];
+    else if (![bids containsObject:bid]) [bids addObject:bid];
     NSMutableDictionary *d = [SFPrefs() mutableCopy];
     d[@"protect_bids"] = bids;
-    [d writeToFile:SF_PREFS_PATH atomically:YES];
+    SFSavePrefs(d, self);
     [self reloadSpecifier:specifier animated:YES];
 }
 @end

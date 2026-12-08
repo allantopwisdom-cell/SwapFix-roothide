@@ -25,6 +25,8 @@
 #include <time.h>
 #include <signal.h>
 #include <glob.h>
+#include <roothide.h>
+#include <pwd.h>
 
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
 extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
@@ -106,41 +108,16 @@ static NSString *SwapUsageString(void)
 
 static void SetupPaths(void)
 {
-    // RootHide：CFFIXED_USER_HOME 形如 /var/containers/Bundle/Application/.jbroot-*/var/mobile/...
-    NSString *home = [[[NSProcessInfo processInfo] environment] objectForKey:@"CFFIXED_USER_HOME"];
-    if (home.length) {
-        NSRange r = [home rangeOfString:@"/var/mobile"];
-        if (r.location != NSNotFound && r.location > 0) {
-            gJbroot = [home substringToIndex:r.location];
-        }
-    }
-    if (!gJbroot) {
-        glob_t g;
-        memset(&g, 0, sizeof(g));
-        // 本机实测：roothide 3.0.13-30 的 jbroot 在 Shared/AppGroup（容器组布局），优先匹配
-        const char *pats[] = {
-            "/var/containers/Shared/AppGroup/.jbroot-*",
-            "/var/containers/Bundle/Application/.jbroot-*",
-        };
-        for (size_t i = 0; i < sizeof(pats) / sizeof(pats[0]) && !gJbroot; i++) {
-            memset(&g, 0, sizeof(g));
-            if (glob(pats[i], 0, NULL, &g) == 0 && g.gl_pathc > 0) {
-                gJbroot = [NSString stringWithUTF8String:g.gl_pathv[0]];
-            }
-            globfree(&g);
-        }
-    }
-    if (!gJbroot) gJbroot = @"/var/jb";
-
-    NSString *prefsDir = [gJbroot stringByAppendingString:@"/var/mobile/Library/Preferences"];
-    NSString *logsDir = [gJbroot stringByAppendingString:@"/var/mobile/Library/Logs"];
+    gJbroot = jbroot(@"/");
+    NSString *prefsDir = jbroot(@"/var/mobile/Library/Preferences");
+    NSString *logsDir = jbroot(@"/var/mobile/Library/Logs");
     [[NSFileManager defaultManager] createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
     [[NSFileManager defaultManager] createDirectoryAtPath:logsDir withIntermediateDirectories:YES attributes:nil error:nil];
 
     gPrefsPath = [prefsDir stringByAppendingPathComponent:@"com.gavin.swapfix.plist"];
     gStatusPath = [prefsDir stringByAppendingPathComponent:@"swapfix.status.json"];
     gLogPath = [logsDir stringByAppendingPathComponent:@"swapfixd.log"];
-    gBackupPath = [gJbroot stringByAppendingString:@"/var/mobile/swapfix.protect.backup.json"];
+    gBackupPath = jbroot(@"/var/mobile/swapfix.protect.backup.json");
 }
 
 #pragma mark - 配置与启用开关
@@ -184,7 +161,11 @@ static BOOL SetApplyEnabled(BOOL on)
 {
     NSMutableDictionary *d = [LoadPrefs() mutableCopy];
     d[@"enable_apply_20f66_v114"] = @(on);
-    return [d writeToFile:gPrefsPath atomically:YES];
+    if (![d writeToFile:gPrefsPath atomically:YES]) return NO;
+    struct passwd *mobile = getpwnam("mobile");
+    if (mobile && chown(gPrefsPath.fileSystemRepresentation, mobile->pw_uid, mobile->pw_gid) == 0 && chmod(gPrefsPath.fileSystemRepresentation, 0600) == 0) return YES;
+    SFLog(@"配置权限更新失败");
+    return NO;
 }
 
 static void BackupProtectList(NSArray *bids)
