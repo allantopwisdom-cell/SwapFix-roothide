@@ -1,0 +1,92 @@
+"""Integration: actual XML/binary plist bytes through frozen native parser and shared C state machine."""
+import base64
+import json
+import pathlib
+import plistlib
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BIN = str(pathlib.Path(sys.argv.pop(1)).resolve())
+
+def frame(data):
+    return "plist " + base64.b64encode(data).decode("ascii") + "\n"
+
+def prefs(cap="2", fmt=plistlib.FMT_XML, **kw):
+    return frame(plistlib.dumps({"swap_gb": cap, **kw}, fmt=fmt))
+
+class Integration(unittest.TestCase):
+    def run_case(self, events, expected=0):
+        p = subprocess.run([BIN, "--simulate-plist"], input=events, text=True,
+                           capture_output=True, timeout=15)
+        self.assertEqual(p.returncode, expected, p.stderr)
+        rows = [json.loads(x) for x in p.stdout.splitlines()]
+        self.assertEqual([x["sequence"] for x in rows], list(range(len(rows))))
+        self.assertEqual(rows[0]["state"], "starting")
+        self.assertEqual([x["state"] for x in rows[-2:]], ["stopping", "stopped"])
+        self.assertTrue(all(x["synthetic"] and not x["policyApplied"] and not x["automaticService"] for x in rows))
+        return rows
+
+    def test_xml_and_binary(self):
+        r = self.run_case(prefs() + prefs(2, plistlib.FMT_BINARY) + "stop\n")
+        self.assertEqual([x["state"] for x in r[1:-2]], ["ready", "steady"])
+
+    def test_fault_and_recovery(self):
+        r = self.run_case(prefs() + frame(b"<plist><dict>") + "missing\n" + prefs("3", plistlib.FMT_BINARY) + "stop\n")
+        self.assertEqual([x["state"] for x in r[1:-2]], ["ready", "degraded", "degraded", "recovered"])
+        self.assertEqual([x["consecutiveFailures"] for x in r[1:-2]], [0, 1, 2, 0])
+
+    def test_missing_stored_capacity(self):
+        r = self.run_case(frame(plistlib.dumps({"enable_apply": True})) + "stop\n", 4)
+        self.assertEqual(r[-1]["reason"], "unresolved_failure")
+
+    def test_invalid_types(self):
+        for event in (prefs(True), prefs("1.5"), prefs("NaN"), prefs("2", enable_apply="true"),
+                      prefs("2", protect_bids=[1]), frame(plistlib.dumps([]))):
+            with self.subTest(event=event[:20]):
+                r = self.run_case(event + "stop\n", 4)
+                self.assertEqual(r[1]["state"], "degraded")
+
+    def test_all_capacities_and_legacy_flag(self):
+        r = self.run_case("".join(prefs(v, enable_apply=True, protect_bids=["fixture.app"]) for v in ("0.625","1","2","3","4")) + "stop\n")
+        self.assertEqual([x["state"] for x in r[1:-2]], ["ready"] + ["steady"] * 4)
+        self.assertTrue(all(not x["policyApplied"] for x in r))
+
+    def test_framing_errors(self):
+        for event in ("plist !invalid!\n", "unknown\n", "plist YQ=="):
+            with self.subTest(event=event):
+                r = self.run_case(event, 2)
+                self.assertEqual(r[-1]["reason"], "invalid_event")
+
+    def test_temp_file_source_unchanged(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "fixture.plist"
+            data = plistlib.dumps({"swap_gb":"2","enable_apply":True})
+            path.write_bytes(data)
+            self.run_case(frame(path.read_bytes()) + "stop\n")
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_signal(self):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig):
+                p = subprocess.Popen([BIN,"--simulate-plist"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    self.assertEqual(json.loads(p.stdout.readline())["state"], "starting")
+                    p.stdin.write(prefs())
+                    p.stdin.flush()
+                    self.assertEqual(json.loads(p.stdout.readline())["state"], "ready")
+                    p.send_signal(sig)
+                    p.wait(timeout=5)
+                    out, err = p.communicate(timeout=5)
+                    self.assertEqual(p.returncode, 128 + int(sig), err)
+                    self.assertEqual(json.loads(out.splitlines()[-1])["reason"], "signal")
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+                        p.communicate(timeout=5)
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

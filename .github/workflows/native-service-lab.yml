@@ -16,3 +16,20 @@ jobs:
         run: |
           cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror native-service-lab/service_model.c -o /tmp/swapfix-service-model
           python3 native-service-lab/test_service.py /tmp/swapfix-service-model
+  native-parser-integration:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract exact frozen RC1 pure parser
+        run: |
+          python3 native-service-lab/extract_parser.py native-diagnostic/main.m "$RUNNER_TEMP/rc1_parser.inc"
+      - name: Compile shared model and native parser adapter
+        run: |
+          clang -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -DSERVICE_MODEL_LIBRARY -c native-service-lab/service_model.c -o "$RUNNER_TEMP/service-model.o"
+          clang -fobjc-arc -Wall -Wextra -Werror -I"$RUNNER_TEMP" -framework Foundation -framework CoreFoundation native-service-lab/plist_adapter.m "$RUNNER_TEMP/service-model.o" -o "$RUNNER_TEMP/plist-adapter"
+      - name: Run native integration tests
+        run: |
+          python3 native-service-lab/test_integration.py "$RUNNER_TEMP/plist-adapter"
