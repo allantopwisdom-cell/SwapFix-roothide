@@ -1,0 +1,20 @@
+name: py2 offline regression
+on:
+  push:
+    branches: [py1-baseline]
+    paths:
+      - 'py2/**'
+      - '.github/workflows/py2-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check syntax and isolated synthetic fixtures
+        run: |
+          python3 -m py_compile py2/prepare_py2.py py2/test_offline.py
+          python3 py2/test_offline.py
