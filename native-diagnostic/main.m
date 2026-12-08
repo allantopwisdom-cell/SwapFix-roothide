@@ -10,7 +10,7 @@
 #include <string.h>
 #include <stdio.h>
 
-static NSString * const Version = @"1.2.0~diag1.1";
+static NSString * const Version = @"1.2.0~diag1.2";
 static const NSUInteger Limit = 1024 * 1024;
 static BOOL IsBool(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
@@ -90,6 +90,10 @@ static NSString *ReadString(const char *key) {
     if (sysctlbyname(key,buf,&n,NULL,0)!=0 || n==0 || n>=sizeof(buf)) return @"unavailable";
     buf[n]=0; return [NSString stringWithUTF8String:buf] ?: @"unavailable";
 }
+static NSString *SwapAccessState(int rc, int error, size_t returned, size_t expected) {
+    if (rc != 0) return (error == EPERM || error == EACCES) ? @"access_denied" : @"read_failed";
+    return returned == expected ? @"available" : @"unexpected_structure_size";
+}
 static NSDictionary *ReadSwap(void) {
     struct {uint64_t total,avail,used;uint32_t pagesize;int32_t encrypted;} u={0};
     size_t reported=0;
@@ -103,7 +107,8 @@ static NSDictionary *ReadSwap(void) {
     NSMutableDictionary *result=[@{@"available":@NO,@"sizeQueryRC":@(sizeRC),
       @"sizeQueryErrno":@(sizeError),@"reportedSize":@(reported),
       @"readRC":@(rc),@"readErrno":@(e),@"expectedSize":@(sizeof u),
-      @"returnedSize":@(n)} mutableCopy];
+      @"returnedSize":@(n),@"accessState":SwapAccessState(rc,e,n,sizeof u),
+      @"source":@"direct_sysctlbyname"} mutableCopy];
     if (rc!=0) {
         result[@"error"]=@"sysctl_read_failed";
         result[@"errorMessage"]=[NSString stringWithUTF8String:strerror(e)] ?: @"unknown";
@@ -142,13 +147,26 @@ static NSDictionary *SelectCandidates(NSArray *files) {
       @"selectedPreference":unique.count==1?unique.allValues.firstObject:@{},
       @"uniqueReadableFiles":@(unique.count)};
 }
+static BOOL ConfigurationReadable(NSDictionary *report) {
+    NSDictionary *p=report[@"selectedPreference"][@"preferences"];
+    return [report[@"targetMatch"] boolValue] &&
+        [report[@"preferencePathState"] isEqual:@"candidate_found"] &&
+        [p[@"valid"] boolValue] && [p[@"capacityPresent"] boolValue];
+}
 static int DiagnosticExit(NSDictionary *report) {
     if (![report[@"targetMatch"] boolValue]) return 3;
-    NSDictionary *p=report[@"selectedPreference"][@"preferences"];
-    if (![report[@"preferencePathState"] isEqual:@"candidate_found"] ||
-        ![p[@"valid"] boolValue] || ![p[@"capacityPresent"] boolValue]) return 4;
+    if (!ConfigurationReadable(report)) return 4;
     if (![report[@"swap"][@"available"] boolValue]) return 5;
     return 0;
+}
+static NSDictionary *Readiness(NSDictionary *report) {
+    BOOL config=ConfigurationReadable(report);
+    BOOL swap=[report[@"swap"][@"available"] boolValue];
+    return @{@"configurationReadPassed":@(config),
+        @"directSwapReadPassed":@(swap),
+        @"configurationOnlyExitCode":@([report[@"targetMatch"] boolValue] ? (config ? 0 : 4) : 3),
+        @"uiMatchConfirmed":@NO,@"policyVerified":@NO,
+        @"externalSwapStatisticsIncluded":@NO};
 }
 static NSDictionary *Probe(void) {
     NSString *device=ReadString("hw.machine"),*build=ReadString("kern.osversion");
@@ -165,6 +183,7 @@ static NSDictionary *Probe(void) {
        @"policyApplied":@NO} mutableCopy];
     [report addEntriesFromDictionary:SelectCandidates(files)];
     report[@"diagnosticExitCode"]=@(DiagnosticExit(report));
+    report[@"readiness"]=Readiness(report);
     return report;
 }
 static int SelfTest(void) {
@@ -205,18 +224,31 @@ static int SelfTest(void) {
     if (DiagnosticExit(report)!=4) return 1; count++;
     report[@"targetMatch"]=@NO;
     if (DiagnosticExit(report)!=3) return 1; count++;
+    if (![SwapAccessState(-1,EPERM,32,32) isEqual:@"access_denied"]) return 1; count++;
+    if (![SwapAccessState(-1,EACCES,32,32) isEqual:@"access_denied"]) return 1; count++;
+    if (![SwapAccessState(-1,EINVAL,32,32) isEqual:@"read_failed"]) return 1; count++;
+    if (![SwapAccessState(0,0,24,32) isEqual:@"unexpected_structure_size"]) return 1; count++;
+    if (![SwapAccessState(0,0,32,32) isEqual:@"available"]) return 1; count++;
+    report=[SelectCandidates(@[a]) mutableCopy];
+    report[@"targetMatch"]=@YES; report[@"swap"]=@{@"available":@NO};
+    NSDictionary *ready=Readiness(report);
+    if (![ready[@"configurationReadPassed"] boolValue] || [ready[@"directSwapReadPassed"] boolValue] ||
+        [ready[@"configurationOnlyExitCode"] intValue]!=0 || DiagnosticExit(report)!=5) return 1; count++;
+    if ([ready[@"uiMatchConfirmed"] boolValue] || [ready[@"policyVerified"] boolValue] ||
+        [ready[@"externalSwapStatisticsIncluded"] boolValue]) return 1; count++;
     printf("PASS %lu isolated checks\n",(unsigned long)count); return 0;
 }
 int main(int argc,char **argv) {
     @autoreleasepool {
         if (argc==2 && strcmp(argv[1],"--self-test")==0) return SelfTest();
-        if (argc!=2 || strcmp(argv[1],"--probe")!=0) {
-            fprintf(stderr,"usage: swapfix-native-probe --probe | --self-test\n"); return 2;
+        BOOL configOnly=argc==2 && strcmp(argv[1],"--check-config")==0;
+        if (argc!=2 || (!configOnly && strcmp(argv[1],"--probe")!=0)) {
+            fprintf(stderr,"usage: swapfix-native-probe --probe | --check-config | --self-test\n"); return 2;
         }
         NSDictionary *report=Probe();
         NSData *data=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
         if (!data) return 1;
         if (fwrite(data.bytes,1,data.length,stdout)!=data.length || fputc('\n',stdout)==EOF || fflush(stdout)!=0) return 1;
-        return DiagnosticExit(report);
+        return configOnly ? [Readiness(report)[@"configurationOnlyExitCode"] intValue] : DiagnosticExit(report);
     }
 }
