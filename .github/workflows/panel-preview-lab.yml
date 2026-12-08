@@ -1,0 +1,46 @@
+name: Panel preview laboratory
+on:
+  push:
+    branches: [panel-preview-lab]
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and run panel model
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror panel-preview-lab/PanelModel.c panel-preview-lab/test_model.c -o /tmp/panel-model
+          /tmp/panel-model
+  ios-objects:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile UIKit and C objects for iOS 16.0 minimum
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos --show-sdk-version
+          for ARCH in arm64 arm64e; do
+            SUB=0
+            if [ "$ARCH" = arm64e ]; then SUB=2; fi
+            xcrun --sdk iphoneos clang -target "$ARCH-apple-ios16.0" -isysroot "$SDK" -std=c11 -Wall -Wextra -Werror -c panel-preview-lab/PanelModel.c -o "$RUNNER_TEMP/panel-model-$ARCH.o"
+            xcrun --sdk iphoneos clang -target "$ARCH-apple-ios16.0" -isysroot "$SDK" -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -c panel-preview-lab/PanelPreview.m -o "$RUNNER_TEMP/panel-ui-$ARCH.o"
+            python3 native-service-lab/verify_object.py "$RUNNER_TEMP/panel-model-$ARCH.o" "$SUB"
+            python3 native-service-lab/verify_object.py "$RUNNER_TEMP/panel-ui-$ARCH.o" "$SUB"
+          done
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and run ordinary simulator App
+        run: bash panel-preview-lab/run_simulator.sh
