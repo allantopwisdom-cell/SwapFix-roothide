@@ -10,11 +10,17 @@
 
 static volatile sig_atomic_t stopped = 0;
 static void on_stop(int sig) { stopped = sig; }
-static int status(const char *state, unsigned seq, unsigned failures, const char *reason) {
-    if (printf("{\"state\":\"%s\",\"sequence\":%u,\"consecutiveFailures\":%u,\"reason\":\"%s\",\"synthetic\":true,\"policyApplied\":false,\"automaticService\":false}\n", state, seq, failures, reason) < 0) return 0;
-    return fflush(stdout) == 0;
+static int status(const char *state, unsigned seq, unsigned failures, const char *reason,
+                  unsigned revision, unsigned changes, ModelStatusSink sink) {
+    char output[512];
+    int n = snprintf(output, sizeof output,
+        "{\"state\":\"%s\",\"sequence\":%u,\"consecutiveFailures\":%u,\"reason\":\"%s\",\"configurationRevision\":%u,\"configurationChanges\":%u,\"synthetic\":true,\"policyApplied\":false,\"automaticService\":false}\n",
+        state, seq, failures, reason, revision, changes);
+    if (n < 0 || (size_t)n >= sizeof output) return 0;
+    if (sink && !sink(output, (size_t)n)) return 0;
+    return fwrite(output, 1, (size_t)n, stdout) == (size_t)n && fflush(stdout) == 0;
 }
-int service_model_run(size_t max_line, ModelClassifier classify) {
+int service_model_run(size_t max_line, ModelClassifier classify, ModelStatusSink sink) {
     if (!classify || max_line < 2 || max_line > 1400000) return 2;
     char *line = malloc(max_line + 1);
     if (!line) return 1;
@@ -23,11 +29,11 @@ int service_model_run(size_t max_line, ModelClassifier classify) {
     sa.sa_handler = on_stop;
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGINT, &sa, NULL) || sigaction(SIGTERM, &sa, NULL)) { free(line); return 1; }
-    unsigned seq = 0, failures = 0;
+    unsigned seq = 0, failures = 0, revision = 0, changes = 0;
     int ready = 0, seen_valid = 0, code = 0;
     const char *reason = "eof";
     size_t used = 0;
-    if (!status("starting", seq++, failures, "manual_test")) { free(line); return 1; }
+    if (!status("starting", seq++, failures, "manual_test", revision, changes, sink)) { free(line); return 1; }
     while (!stopped && seq <= 100) {
         struct pollfd input = {STDIN_FILENO, POLLIN, 0};
         int rc = poll(&input, 1, 100);
@@ -47,20 +53,23 @@ int service_model_run(size_t max_line, ModelClassifier classify) {
         ModelEvent event = classify(line, used);
         used = 0;
         if (event == MODEL_STOP) { reason = "requested"; break; }
-        if (event == MODEL_VALID) {
-            const char *state = failures ? "recovered" : (ready ? "steady" : "ready");
+        if (event == MODEL_VALID || event == MODEL_CHANGED) {
+            int changed = event == MODEL_CHANGED && seen_valid;
+            if (!seen_valid || changed) revision++;
+            if (changed) changes++;
+            const char *state = failures ? "recovered" : (changed ? "configuration_changed" : (ready ? "steady" : "ready"));
             failures = 0; ready = 1; seen_valid = 1;
-            if (!status(state, seq++, failures, "fixture_valid")) { free(line); return 1; }
+            if (!status(state, seq++, failures, changed ? "fixture_changed" : "fixture_valid", revision, changes, sink)) { free(line); return 1; }
         } else if (event == MODEL_INVALID || event == MODEL_MISSING) {
             failures++; ready = 0;
-            if (!status("degraded", seq++, failures, event == MODEL_INVALID ? "fixture_invalid" : "fixture_missing")) { free(line); return 1; }
+            if (!status("degraded", seq++, failures, event == MODEL_INVALID ? "fixture_invalid" : "fixture_missing", revision, changes, sink)) { free(line); return 1; }
         } else { code = 2; reason = "invalid_event"; break; }
     }
     if (stopped) { code = 128 + stopped; reason = "signal"; }
     else if (seq > 100) { code = 4; reason = "sample_limit"; }
     else if (!code && failures) { code = 4; reason = "unresolved_failure"; }
     else if (!code && !seen_valid) { code = 4; reason = "no_valid_sample"; }
-    if (!status("stopping", seq++, failures, reason) || !status("stopped", seq, failures, reason)) code = 1;
+    if (!status("stopping", seq++, failures, reason, revision, changes, sink) || !status("stopped", seq, failures, reason, revision, changes, sink)) code = 1;
     free(line);
     return code;
 }
@@ -75,6 +84,6 @@ static ModelEvent classify_text(const char *line, size_t length) {
 }
 int main(int argc, char **argv) {
     if (argc != 2 || strcmp(argv[1], "--simulate") != 0) return 2;
-    return service_model_run(63, classify_text);
+    return service_model_run(63, classify_text, NULL);
 }
 #endif
