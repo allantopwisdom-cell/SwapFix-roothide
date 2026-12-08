@@ -9,6 +9,7 @@ import sys
 import struct
 import tarfile
 import subprocess
+import plistlib
 
 
 def run(*args):
@@ -62,8 +63,8 @@ def main():
     data_norm = {k.lstrip('./'): v for k, v in data.items()}
     expect = {
         'usr/local/bin/swapfixd',
-        'Library/PreferenceBundles/SwapFix.bundle/SwapFix',
-        'Library/PreferenceBundles/SwapFix.bundle/Info.plist',
+        'Library/PreferenceBundles/SwapFixRC3.bundle/SwapFixRC3',
+        'Library/PreferenceBundles/SwapFixRC3.bundle/Info.plist',
         'Library/PreferenceLoader/Preferences/SwapFix.plist',
         'Library/LaunchDaemons/com.gavin.swapfixd.plist',
     }
@@ -77,9 +78,27 @@ def main():
     slices = macho_slices(daemon)
     assert (0x100000C, 2) in slices, 'swapfixd must contain arm64e slice: %r' % slices
     assert (0x100000C, 0) in slices, 'swapfixd must contain arm64 slice: %r' % slices
-    bundle = data_norm.get('Library/PreferenceBundles/SwapFix.bundle/SwapFix')
+    bundle = data_norm.get('Library/PreferenceBundles/SwapFixRC3.bundle/SwapFixRC3')
     assert bundle is not None, 'missing binary payload: prefs bundle'
     assert (0x100000C, 2) in macho_slices(bundle), 'bundle must contain arm64e slice'
+    info = plistlib.loads(data_norm['Library/PreferenceBundles/SwapFixRC3.bundle/Info.plist'])
+    entry = plistlib.loads(data_norm['Library/PreferenceLoader/Preferences/SwapFix.plist'])['entry']
+    root = plistlib.loads(data_norm['Library/PreferenceBundles/SwapFixRC3.bundle/Root.plist'])
+    assert info['CFBundleExecutable'] == entry['bundle'] == 'SwapFixRC3'
+    assert info['NSPrincipalClass'] == entry['detail'] == 'SFRC3Controller'
+    assert entry['label'] == 'SwapFix RC3'
+    assert fields['Version'] == '1.1.4~rc3'
+    assert root['title'] == 'SwapFix RC3'
+    details = [item.get('detail') for item in root['items']]
+    assert 'SFRC3CapacityPicker' in details and 'SFRC3AppPicker' in details
+    for marker in (b'SFRC3Controller', b'SFRC3CapacityPicker', b'SFRC3AppPicker',
+                   b'setCapacity:specifier:', b'setAppValue:specifier:',
+                   b'swapfix.rc3.summary.json', b'enable_apply_20f66_rc3'):
+        assert marker in bundle, 'missing binary marker: %r' % marker
+    assert b'enable_apply_20f66_rc3' in daemon
+    assert b'swapfix.rc3.summary.json' in daemon
+    assert b'Preferences' in control_norm['postinst']
+    print('RC3 bundle / plist / selector / service identity verified')
     print('payload OK:', len(names), 'files; slices:', slices)
     print('VERIFY PASS:', path)
 

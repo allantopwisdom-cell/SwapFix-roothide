@@ -25,6 +25,8 @@
 #include <time.h>
 #include <signal.h>
 #include <glob.h>
+#include <roothide.h>
+#include <pwd.h>
 
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
 extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
@@ -53,6 +55,7 @@ _Static_assert(sizeof(sf_memstatus_props_t) == 16, "props must be 16 bytes");
 static NSString *gJbroot = nil;
 static NSString *gPrefsPath = nil;
 static NSString *gStatusPath = nil;
+static NSString *gSummaryPath = nil;
 static NSString *gLogPath = nil;
 static NSString *gBackupPath = nil;
 
@@ -106,41 +109,17 @@ static NSString *SwapUsageString(void)
 
 static void SetupPaths(void)
 {
-    // RootHide：CFFIXED_USER_HOME 形如 /var/containers/Bundle/Application/.jbroot-*/var/mobile/...
-    NSString *home = [[[NSProcessInfo processInfo] environment] objectForKey:@"CFFIXED_USER_HOME"];
-    if (home.length) {
-        NSRange r = [home rangeOfString:@"/var/mobile"];
-        if (r.location != NSNotFound && r.location > 0) {
-            gJbroot = [home substringToIndex:r.location];
-        }
-    }
-    if (!gJbroot) {
-        glob_t g;
-        memset(&g, 0, sizeof(g));
-        // 本机实测：roothide 3.0.13-30 的 jbroot 在 Shared/AppGroup（容器组布局），优先匹配
-        const char *pats[] = {
-            "/var/containers/Shared/AppGroup/.jbroot-*",
-            "/var/containers/Bundle/Application/.jbroot-*",
-        };
-        for (size_t i = 0; i < sizeof(pats) / sizeof(pats[0]) && !gJbroot; i++) {
-            memset(&g, 0, sizeof(g));
-            if (glob(pats[i], 0, NULL, &g) == 0 && g.gl_pathc > 0) {
-                gJbroot = [NSString stringWithUTF8String:g.gl_pathv[0]];
-            }
-            globfree(&g);
-        }
-    }
-    if (!gJbroot) gJbroot = @"/var/jb";
-
-    NSString *prefsDir = [gJbroot stringByAppendingString:@"/var/mobile/Library/Preferences"];
-    NSString *logsDir = [gJbroot stringByAppendingString:@"/var/mobile/Library/Logs"];
+    gJbroot = jbroot(@"/");
+    NSString *prefsDir = jbroot(@"/var/mobile/Library/Preferences");
+    NSString *logsDir = jbroot(@"/var/mobile/Library/Logs");
     [[NSFileManager defaultManager] createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
     [[NSFileManager defaultManager] createDirectoryAtPath:logsDir withIntermediateDirectories:YES attributes:nil error:nil];
 
     gPrefsPath = [prefsDir stringByAppendingPathComponent:@"com.gavin.swapfix.plist"];
     gStatusPath = [prefsDir stringByAppendingPathComponent:@"swapfix.status.json"];
+    gSummaryPath = [prefsDir stringByAppendingPathComponent:@"swapfix.rc3.summary.json"];
     gLogPath = [logsDir stringByAppendingPathComponent:@"swapfixd.log"];
-    gBackupPath = [gJbroot stringByAppendingString:@"/var/mobile/swapfix.protect.backup.json"];
+    gBackupPath = jbroot(@"/var/mobile/swapfix.protect.backup.json");
 }
 
 #pragma mark - 配置与启用开关
@@ -166,18 +145,29 @@ static NSDictionary *LoadPrefs(void)
     return d;
 }
 
+static BOOL TargetDeviceOK(void)
+{
+    return [SysctlString("hw.machine") isEqualToString:@"iPhone15,3"] &&
+           [SysctlString("kern.osversion") isEqualToString:@"20F66"];
+}
+
 static BOOL ApplyEnabled(void)
 {
-    // 默认不写内核：只有设置面板里的「启用内核写入」开关（enable_apply）或 CLI --enable 打开后才会写。
+    if (!TargetDeviceOK()) return NO;
+    // 默认不写内核：只有设置面板里的「启用内核写入」开关（enable_apply_20f66_rc3）或 CLI --enable 打开后才会写。
     NSDictionary *prefs = LoadPrefs();
-    return [prefs[@"enable_apply"] boolValue];
+    return [prefs[@"enable_apply_20f66_rc3"] boolValue];
 }
 
 static BOOL SetApplyEnabled(BOOL on)
 {
     NSMutableDictionary *d = [LoadPrefs() mutableCopy];
-    d[@"enable_apply"] = @(on);
-    return [d writeToFile:gPrefsPath atomically:YES];
+    d[@"enable_apply_20f66_rc3"] = @(on);
+    if (![d writeToFile:gPrefsPath atomically:YES]) return NO;
+    struct passwd *mobile = getpwnam("mobile");
+    if (mobile && chown(gPrefsPath.fileSystemRepresentation, mobile->pw_uid, mobile->pw_gid) == 0 && chmod(gPrefsPath.fileSystemRepresentation, 0600) == 0) return YES;
+    SFLog(@"配置权限更新失败");
+    return NO;
 }
 
 static void BackupProtectList(NSArray *bids)
@@ -200,6 +190,17 @@ static void TrimLog(void)
 }
 
 #pragma mark - 状态
+
+static void WriteSummary(NSString *mode, NSUInteger errors, NSString *message)
+{
+    if (!gSummaryPath.length) return;
+    NSDictionary *summary = @{@"version": @"1.1.4~rc3", @"mode": mode ?: @"unknown",
+        @"errorCount": @(errors), @"message": message ?: @"",
+        @"time": @([[NSDate date] timeIntervalSince1970])};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:summary options:0 error:nil];
+    if (![json writeToFile:gSummaryPath atomically:YES]) { SFLog(@"RC3 状态摘要写入失败"); return; }
+    chmod(gSummaryPath.fileSystemRepresentation, 0644);
+}
 
 static void WriteStatus(SFKernel *k, SFLocator *loc, SFApplyResult *r, NSString *mode)
 {
@@ -234,7 +235,9 @@ static void WriteStatus(SFKernel *k, SFLocator *loc, SFApplyResult *r, NSString 
     d[@"log"] = loc.log ?: @[];
 
     NSData *json = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingPrettyPrinted error:nil];
-    [json writeToFile:gStatusPath atomically:YES];
+    if (![json writeToFile:gStatusPath atomically:YES]) SFLog(@"完整状态写入失败");
+    WriteSummary(mode, r.errors.count, !k.ready ? @"内核访问不可用，未完成探测" :
+        (r.errors.count ? @"校验存在错误，不能视为生效" : @"流程已返回；仍需实机功能验证"));
 }
 
 #pragma mark - 主流程
@@ -242,8 +245,9 @@ static void WriteStatus(SFKernel *k, SFLocator *loc, SFApplyResult *r, NSString 
 static void RunApply(BOOL probeOnly, int *outRC)
 {
     if (outRC) *outRC = 0;
+    WriteSummary(@"starting", 0, @"守护进程正在处理请求");
     if (!probeOnly && !ApplyEnabled()) {
-        SFLog(@"未启用（enable_apply 未开），本次只探测不写内核");
+        SFLog(@"未启用（enable_apply_20f66_rc3 未开），本次只探测不写内核");
         probeOnly = YES;
     }
 
@@ -270,7 +274,7 @@ static void RunApply(BOOL probeOnly, int *outRC)
     NSMutableDictionary *targets = [NSMutableDictionary dictionary];
     targets[@"swap_gb"] = @([prefs[@"swap_gb"] doubleValue] > 0 ? [prefs[@"swap_gb"] doubleValue] : 2.0);
     targets[@"swap_all_apps"] = prefs[@"swap_all_apps"] ? @([prefs[@"swap_all_apps"] boolValue]) : @YES;
-    targets[@"patch_vm_config"] = @([prefs[@"patch_vm_config"] boolValue]);
+    targets[@"patch_vm_config"] = @NO;
     targets[@"probe_only"] = @(probeOnly);
 
     SFApplyResult *r = [SFApply applyKernel:k locator:loc targets:targets];
@@ -439,8 +443,6 @@ static NSArray<NSString *> *ProtectBIDs(NSDictionary *prefs)
 int main(int argc, char *argv[])
 {
     @autoreleasepool {
-        SetupPaths();
-
         BOOL probe = NO, once = NO;
         int enable = -1;
         for (int i = 1; i < argc; i++) {
@@ -448,7 +450,14 @@ int main(int argc, char *argv[])
             else if (strcmp(argv[i], "--apply-once") == 0) once = YES;
             else if (strcmp(argv[i], "--enable") == 0) enable = 1;
             else if (strcmp(argv[i], "--disable") == 0) enable = 0;
+            else { fputs("Unknown argument\n", stderr); return 2; }
         }
+        if (argc > 2) { fputs("Use exactly one option\n", stderr); return 2; }
+        if (!TargetDeviceOK()) {
+            fputs("Unsupported device/build; no kernel access\n", stderr);
+            return 2;
+        }
+        SetupPaths();
 
         NSString *machine = SysctlString("hw.machine") ?: @"?";
         NSString *osver = SysctlString("kern.osversion") ?: @"?";
@@ -464,6 +473,7 @@ int main(int argc, char *argv[])
             if (enable == 0) return 0;
             int rc = 0;
             RunApply(NO, &rc);
+            if (rc != 0) SetApplyEnabled(NO);
             return rc;
         }
 
@@ -491,7 +501,7 @@ int main(int argc, char *argv[])
                 if (m && ![m isEqualToDate:prefsMTime]) {
                     prefsMTime = m;
                     SFLog(@"配置变化，重新应用");
-                    RunApply(NO, NULL);
+                    RunApply(NO, &rc);
                 }
 
                 time_t now = time(NULL);
@@ -499,8 +509,8 @@ int main(int argc, char *argv[])
                     lastProtect = now;
                     NSDictionary *prefs = LoadPrefs();
                     NSArray *bids = ProtectBIDs(prefs);
-                    // N05：保护写内核同样受 enable_apply 门控；名单清空时也要跑一次以恢复 95→20。
-                    if (ApplyEnabled()) {
+                    // N05：保护写内核同样受 enable_apply_20f66_rc3 门控；名单清空时也要跑一次以恢复 95→20。
+                    if (ApplyEnabled() && rc == 0) {
                         ProtectPass([NSSet setWithArray:bids], pidCache);
                     }
                     TrimLog();
