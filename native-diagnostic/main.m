@@ -9,8 +9,10 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
+#include <signal.h>
+#include <time.h>
 
-static NSString * const Version = @"1.2.0~diag2";
+static NSString * const Version = @"1.2.0~native-beta1";
 static const NSUInteger Limit = 1024 * 1024;
 static BOOL IsBool(id value) {
     return value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
@@ -170,7 +172,7 @@ static NSDictionary *Readiness(NSDictionary *report) {
         @"uiMatchConfirmed":@NO,@"policyVerified":@NO,
         @"externalSwapStatisticsIncluded":@NO};
 }
-static NSDictionary *Probe(void) {
+static NSDictionary *ProbeWithSwap(BOOL readSwap) {
     NSString *device=ReadString("hw.machine"),*build=ReadString("kern.osversion");
     NSDictionary *env=NSProcessInfo.processInfo.environment;
     NSArray *homes=@[env[@"HOME"] ?: @"",NSHomeDirectory() ?: @"",
@@ -181,13 +183,15 @@ static NSDictionary *Probe(void) {
        @"device":device,@"build":build,
        @"targetMatch":@([device isEqual:@"iPhone15,3"]&&[build isEqual:@"20F66"]),
        @"time":@([[NSDate date] timeIntervalSince1970]),@"candidates":files,
-       @"swap":ReadSwap(),@"kernelPrimitiveUsed":@NO,@"kernelWritePerformed":@NO,
+       @"swap":readSwap ? ReadSwap() : @{@"available":@NO,@"accessState":@"not_requested"},
+       @"kernelPrimitiveUsed":@NO,@"kernelWritePerformed":@NO,
        @"policyApplied":@NO} mutableCopy];
     [report addEntriesFromDictionary:SelectCandidates(files)];
     report[@"diagnosticExitCode"]=@(DiagnosticExit(report));
     report[@"readiness"]=Readiness(report);
     return report;
 }
+static NSDictionary *Probe(void) { return ProbeWithSwap(YES); }
 // User-supplied screen values are a comparison, not automated UI inspection.
 static NSDictionary *CompareUI(NSDictionary *report, NSNumber *capacity, NSNumber *appCount) {
     BOOL readable=ConfigurationReadable(report);
@@ -253,6 +257,90 @@ static int Observe(void) {
        @"normalizedSummaryChanges":@(summaryChanges),@"fileRevisionChanges":@(revisionChanges),
        @"changeRequiredForSuccess":@NO,@"continuousMonitoring":@NO,@"policyVerified":@NO,
        @"kernelWritePerformed":@NO,@"observationExitCode":@(code)},NO)) return 1;
+    return code;
+}
+// Explicitly launched, bounded configuration-only worker. No daemon installation.
+static volatile sig_atomic_t StopSignal=0;
+static void OnStop(int sig) { StopSignal=sig; }
+static BOOL InstallStopHandlers(void) {
+    struct sigaction sa={0};
+    sa.sa_handler=OnStop;
+    sigemptyset(&sa.sa_mask);
+    return sigaction(SIGINT,&sa,NULL)==0 && sigaction(SIGTERM,&sa,NULL)==0;
+}
+static NSString *WorkerEvent(NSDictionary *sample, NSDictionary *prior) {
+    if (![sample[@"targetMatch"] boolValue]) return @"target_mismatch";
+    BOOL ok=[sample[@"configurationReadable"] boolValue];
+    BOOL previous=[prior[@"configurationReadable"] boolValue];
+    if (!ok) return !prior || previous ? @"degraded" : @"unavailable";
+    if (!prior) return @"ready";
+    if (!previous) return @"recovered";
+    if ([sample[@"summaryChanged"] boolValue]) return @"configuration_changed";
+    if ([sample[@"fileRevisionChanged"] boolValue]) return @"file_revision_changed";
+    return @"steady";
+}
+static NSDictionary *FixtureReport(NSUInteger index) {
+    // All data is synthetic and in memory; no device or file access.
+    NSMutableDictionary *r=[NSMutableDictionary dictionaryWithDictionary:@{
+        @"targetMatch":@YES,@"time":@(index),@"preferencePathState":@"candidate_found"}];
+    if (index==4) {
+        r[@"preferencePathState"]=@"no_readable_file";
+        r[@"selectedPreference"]=@{};
+    } else {
+        NSString *cap=index<3?@"2":@"3";
+        r[@"selectedPreference"]=@{@"identity":@"fixture",
+           @"revision":@{@"size":@100,@"mtimeSeconds":@(index<3?1:2)},
+           @"preferences":Normalize(@{@"swap_gb":cap,@"protect_bids":@[@"example.app"]})};
+    }
+    return r;
+}
+static void InterruptibleWait(unsigned milliseconds) {
+    // Short waits also bound shutdown latency if a signal arrives just before a wait.
+    for (unsigned elapsed=0; elapsed<milliseconds && !StopSignal; elapsed+=100) {
+        unsigned slice=milliseconds-elapsed<100?milliseconds-elapsed:100;
+        struct timespec ts={0,(long)slice*1000000L};
+        while (!StopSignal && nanosleep(&ts,&ts)==-1 && errno==EINTR) {}
+    }
+}
+static int Worker(BOOL fixture) {
+    StopSignal=0;
+    if (!InstallStopHandlers()) return 1;
+    NSUInteger planned=fixture?6:7, readable=0, sampled=0, failures=0, recovered=0, changed=0, revisions=0;
+    unsigned interval=fixture?500:5000;
+    BOOL target=YES;
+    NSDictionary *prior=nil;
+    if (!PrintJSON(@{@"event":@"worker_started",@"version":Version,@"syntheticFixture":@(fixture),
+      @"plannedSamples":@(planned),@"intervalMilliseconds":@(interval),
+      @"automaticService":@NO,@"kernelWritePerformed":@NO},NO)) return 1;
+    for (NSUInteger i=1;i<=planned && !StopSignal;i++) {
+        @autoreleasepool {
+            NSDictionary *report=fixture?FixtureReport(i):ProbeWithSwap(NO);
+            NSDictionary *sample=Observation(report,prior,i);
+            NSString *event=WorkerEvent(sample,prior);
+            sampled++;
+            if (![sample[@"targetMatch"] boolValue]) target=NO;
+            if ([sample[@"configurationReadable"] boolValue]) readable++; else failures++;
+            if ([event isEqual:@"recovered"]) recovered++;
+            if ([sample[@"summaryChanged"] boolValue]) changed++;
+            if ([sample[@"fileRevisionChanged"] boolValue]) revisions++;
+            NSMutableDictionary *line=[sample mutableCopy];
+            line[@"event"]=event; line[@"syntheticFixture"]=@(fixture);
+            // Keep report paths and application identifiers out of worker output.
+            if (!PrintJSON(line,NO)) return 1;
+            prior=sample;
+        }
+        if (!target || StopSignal || i==planned) break;
+        InterruptibleWait(interval);
+    }
+    int sig=(int)StopSignal;
+    int code=sig?128+sig:(!target?3:(failures?4:0));
+    NSString *reason=sig?@"signal":(!target?@"target_mismatch":@"completed");
+    if (!PrintJSON(@{@"event":@"worker_stopped",@"version":Version,@"syntheticFixture":@(fixture),
+      @"stopReason":reason,@"stopSignal":@(sig),@"plannedSamples":@(planned),
+      @"sampled":@(sampled),@"readableSamples":@(readable),@"failedSamples":@(failures),
+      @"recoveries":@(recovered),@"normalizedSummaryChanges":@(changed),
+      @"fileRevisionChanges":@(revisions),@"workerExitCode":@(code),
+      @"automaticService":@NO,@"kernelWritePerformed":@NO,@"policyVerified":@NO},NO)) return 1;
     return code;
 }
 static int SelfTest(void) {
@@ -328,12 +416,30 @@ static int SelfTest(void) {
     report[@"preferencePathState"]=@"no_readable_file";
     if ([Observation(report,fourth,5)[@"configurationReadable"] boolValue]) return 1; count++;
     if ([CompareUI(report,@3,@0)[@"reportedUIValuesMatch"] boolValue]) return 1; count++;
+    NSDictionary *p0=Observation(FixtureReport(1),nil,1);
+    if (![WorkerEvent(p0,nil) isEqual:@"ready"]) return 1; count++;
+    NSDictionary *p1=Observation(FixtureReport(2),p0,2);
+    if (![WorkerEvent(p1,p0) isEqual:@"steady"]) return 1; count++;
+    NSDictionary *p2=Observation(FixtureReport(3),p1,3);
+    if (![WorkerEvent(p2,p1) isEqual:@"configuration_changed"]) return 1; count++;
+    NSDictionary *p3=Observation(FixtureReport(4),p2,4);
+    if (![WorkerEvent(p3,p2) isEqual:@"degraded"]) return 1; count++;
+    if (![WorkerEvent(p3,p3) isEqual:@"unavailable"]) return 1; count++;
+    NSDictionary *p4=Observation(FixtureReport(5),p3,5);
+    if (![WorkerEvent(p4,p3) isEqual:@"recovered"]) return 1; count++;
+    NSMutableDictionary *m=[p4 mutableCopy];
+    m[@"targetMatch"]=@NO;
+    if (![WorkerEvent(m,p3) isEqual:@"target_mismatch"]) return 1; count++;
+    m=[p4 mutableCopy]; m[@"fileRevisionChanged"]=@YES; m[@"summaryChanged"]=@NO;
+    if (![WorkerEvent(m,p4) isEqual:@"file_revision_changed"]) return 1; count++;
     printf("PASS %lu isolated checks\n",(unsigned long)count); return 0;
 }
 int main(int argc,char **argv) {
     @autoreleasepool {
         if (argc==2 && strcmp(argv[1],"--self-test")==0) return SelfTest();
         if (argc==2 && strcmp(argv[1],"--observe")==0) return Observe();
+        if (argc==2 && strcmp(argv[1],"--worker")==0) return Worker(NO);
+        if (argc==2 && strcmp(argv[1],"--worker-fixture")==0) return Worker(YES);
         if (argc==4 && strcmp(argv[1],"--verify-ui")==0) {
             NSString *cap=[NSString stringWithUTF8String:argv[2]];
             NSNumber *apps=ParseCount([NSString stringWithUTF8String:argv[3]]);
@@ -353,7 +459,7 @@ int main(int argc,char **argv) {
         }
         BOOL configOnly=argc==2 && strcmp(argv[1],"--check-config")==0;
         if (argc!=2 || (!configOnly && strcmp(argv[1],"--probe")!=0)) {
-            fprintf(stderr,"usage: swapfix-native-probe --probe | --check-config | --verify-ui CAPACITY_GIB APP_COUNT | --observe | --self-test\n"); return 2;
+            fprintf(stderr,"usage: swapfix-native-probe --probe | --check-config | --verify-ui CAPACITY_GIB APP_COUNT | --observe | --worker | --worker-fixture | --self-test\n"); return 2;
         }
         NSDictionary *report=Probe();
         if (!PrintJSON(report,YES)) return 1;

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Host-only tests of the actual child-process lifecycle, on synthetic in-memory data."""
+import json
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+binary = str(Path(sys.argv[1]).resolve())
+
+def parse(output):
+    return [json.loads(line) for line in output.splitlines() if line.strip()]
+
+def common(rows):
+    assert rows[0]["event"] == "worker_started", rows
+    assert rows[-1]["event"] == "worker_stopped", rows
+    assert all(r.get("syntheticFixture") is True for r in rows), rows
+    assert rows[-1]["automaticService"] is False
+    assert rows[-1]["kernelWritePerformed"] is False
+    assert rows[-1]["policyVerified"] is False
+
+r = subprocess.run([binary, "--worker-fixture"], capture_output=True, text=True, timeout=15)
+rows = parse(r.stdout)
+common(rows)
+assert r.returncode == 4, (r.returncode, r.stderr)
+assert [x["event"] for x in rows[1:-1]] == [
+    "ready", "steady", "configuration_changed", "degraded", "recovered", "steady"
+], rows
+s = rows[-1]
+assert s["sampled"] == 6 and s["readableSamples"] == 5 and s["failedSamples"] == 1, s
+assert s["recoveries"] == 1 and s["normalizedSummaryChanges"] == 1 and s["fileRevisionChanges"] == 1, s
+assert s["workerExitCode"] == 4 and s["stopReason"] == "completed", s
+print("PASS fixture: normal completion, change, failure and recovery")
+
+for sig in (signal.SIGINT, signal.SIGTERM):
+    p = subprocess.Popen([binary, "--worker-fixture"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    try:
+        # Wait for first flushed sample, after signal handlers have been installed.
+        start = p.stdout.readline()
+        sample = p.stdout.readline()
+        assert json.loads(start)["event"] == "worker_started"
+        assert json.loads(sample)["event"] == "ready"
+        p.send_signal(sig)
+        rest, err = p.communicate(timeout=5)
+        rows = parse(start + sample + rest)
+        common(rows)
+        assert p.returncode == 128 + int(sig), (p.returncode, err)
+        assert rows[-1]["stopReason"] == "signal" and rows[-1]["stopSignal"] == int(sig), rows
+        assert rows[-1]["sampled"] < 6, rows
+        print(f"PASS fixture: graceful {sig.name} shutdown")
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.communicate(timeout=5)

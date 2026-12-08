@@ -24,6 +24,7 @@ jobs:
         run: |
           clang -fobjc-arc -framework Foundation -framework CoreFoundation native-diagnostic/main.m -o "$RUNNER_TEMP/native-probe"
           "$RUNNER_TEMP/native-probe" --self-test
+          python3 native-diagnostic/test_worker.py "$RUNNER_TEMP/native-probe"
       - uses: actions/checkout@v4
         with:
           repository: roothide/theos
