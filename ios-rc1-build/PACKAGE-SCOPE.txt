@@ -1,0 +1,8 @@
+SwapFix Configuration Audit for iOS — 0.3.2~rc1
+Independent manual plist checker, not a memory-policy tweak.
+Target package architecture: iphoneos-arm64e; Python >=3.9.
+Validated source on iPhone15,3 / iOS 16.5 / Python 3.9.9 (user screenshots).
+No daemon, maintainer scripts, Settings integration, native code or original binaries.
+Does not replace com.gavin.swapfix or apply system policies.
+The checker accepts plist bytes on stdin; example.plist is synthetic.
+Run using Python as an ordinary user. Optional --snapshot retains a private temporary directory; the caller owns its cleanup. Package removal only removes package-owned files, not caller-created snapshots.

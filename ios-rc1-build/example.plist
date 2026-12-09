@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>enable_apply</key>
+	<false/>
+	<key>protect_bids</key>
+	<array>
+		<string>example.fixture.notes</string>
+	</array>
+	<key>swap_all_apps</key>
+	<false/>
+	<key>swap_gb</key>
+	<string>2</string>
+</dict>
+</plist>

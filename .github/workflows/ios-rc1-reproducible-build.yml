@@ -1,0 +1,43 @@
+name: Rebuild frozen iOS RC1 configuration checker
+on:
+  push:
+    branches: [ios-rc1-reproducible-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify archived source
+        run: cd ios-rc1-build && sha256sum -c SHA256SUMS.txt
+      - name: Python 3.9.9 and reproducible DEB construction
+        run: |
+          mkdir -p "$RUNNER_TEMP/rc1-output"
+          docker pull python:3.9.9
+          docker image inspect python:3.9.9 --format '{{json .RepoDigests}}'
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 -v "$PWD/ios-rc1-build:/src:ro" -w /src python:3.9.9 python -B -c 'import sys,runpy; print(sys.version,flush=True); assert sys.version_info[:3]==(3,9,9); runpy.run_path("test_py3.py",run_name="__main__")'
+          python3 -B ios-rc1-build/build_deb.py "$RUNNER_TEMP/rc1-output/com.swapfix.configaudit.ios_0.3.2-rc1_iphoneos-arm64e.deb"
+          python3 -B ios-rc1-build/build_deb.py "$RUNNER_TEMP/rc1-second.deb"
+          cmp "$RUNNER_TEMP/rc1-output/com.swapfix.configaudit.ios_0.3.2-rc1_iphoneos-arm64e.deb" "$RUNNER_TEMP/rc1-second.deb"
+          echo "PASS two independent builds identical on this runner"
+          dpkg-deb --version
+          cd "$RUNNER_TEMP/rc1-output"
+          sha256sum *.deb | tee SHA256SUMS.txt
+          if grep -q '^d4ab8e55fab771f1a39d58cd2eea2db21c7f2712a30f54cb2227427bd1abc2c8 ' SHA256SUMS.txt; then
+            echo "PASS matches frozen original artifact"
+          else
+            echo "Rebuilt bytes differ from frozen artifact; no release or replacement authorized"
+          fi
+      - name: Test package only inside private Linux database
+        run: sudo env SWAPFIX_IOS_TEST_DEB="$RUNNER_TEMP/rc1-output/com.swapfix.configaudit.ios_0.3.2-rc1_iphoneos-arm64e.deb" python3 -B ios-rc1-build/test_lifecycle.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc1-config-checker-build-not-full-swapfix
+          path: ${{ runner.temp }}/rc1-output/
+          if-no-files-found: error
+          retention-days: 14
