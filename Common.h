@@ -13,7 +13,7 @@
 #define SFConfigPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.plist")
 #define SFBackupPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.backup.plist")
 #define SFUndoPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.previous.plist")
-#define SFProbeEvent "com.swapfix.rh071.snapshot.v6"
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v7"
 #define SFProbeFile jbroot(@"/var/lib/swapfix071/snapshot.plist")
 #define SFStatusPath jbroot(@"/var/lib/swapfix071/status.plist")
 #define SFJournalPath jbroot(@"/var/lib/swapfix071/leases.plist")
@@ -124,11 +124,12 @@ static inline BOOL SFSaveSelection(NSString *path, uid_t owner, NSArray *ids, BO
 static inline NSString *SFSwapText(void) {
     struct { uint64_t total, avail, used; uint32_t page; int32_t encrypted; } u={0};
     size_t n=sizeof(u);
-    if (sysctlbyname("vm.swapusage",&u,&n,NULL,0) || n<24 || u.used>u.total)
+    if (sysctlbyname("vm.swapusage",&u,&n,NULL,0) || n<24 || u.used>u.total || u.avail>u.total)
         return @"系统未提供有效的 Swap 数值";
     if (!u.total) return @"当前已分配 0 MiB";
-    return [NSString stringWithFormat:@"已用 %.1f / 已分配 %.1f MiB（%.1f%%）",
-        u.used/1048576.,u.total/1048576.,100.*u.used/u.total];
+    return [NSString stringWithFormat:@"已用 %.2f / 已分配 %.2f MiB（%.1f%%）\n剩余 %.2f MiB · %@",
+        u.used/1048576.,u.total/1048576.,100.*u.used/u.total,u.avail/1048576.,
+        n<sizeof(u) || (u.encrypted!=0 && u.encrypted!=1) ? @"加密状态未知":(u.encrypted ? @"已加密":@"未加密")];
 }
 
 static inline NSString *SFRevision(NSDictionary *raw) {
@@ -137,7 +138,7 @@ static inline NSString *SFRevision(NSDictionary *raw) {
     return [[NSUUID alloc] initWithUUIDString:r].UUIDString ?: @"";
 }
 static inline BOOL SFFresh(NSDictionary *report) {
-    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH6"] ||
+    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH7"] ||
         ![report[@"result"] isKindOfClass:NSString.class]) return NO;
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[report[@"ts"] doubleValue];
     return age>=0 && age<=180;

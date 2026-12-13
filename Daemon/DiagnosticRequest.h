@@ -9,7 +9,7 @@ static int requestSnapshot(void) {
         @autoreleasepool {
             NSDictionary *r=SFRead(SFProbeFile,0);
             NSString *generation=r[@"generation"],*text=r[@"text"];
-            if ([r[@"build"] isEqual:@"RH6"] && [generation isKindOfClass:NSString.class] && ![generation isEqual:old] &&
+            if ([r[@"build"] isEqual:@"RH7"] && [generation isKindOfClass:NSString.class] && ![generation isEqual:old] &&
                 [text isKindOfClass:NSString.class]) {
                 puts(text.UTF8String);
                 return 0;

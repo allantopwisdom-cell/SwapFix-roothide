@@ -1,5 +1,5 @@
 // Adapted from gavin's SwapFix 0.7.1. No kernel memory access.
-#import "../Common.h"
+#import "../Inspect.h"
 #include <signal.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -207,7 +207,7 @@ static void status(NSString *message, BOOL active, BOOL force) {
     static NSTimeInterval wall;
     NSTimeInterval uptime=NSProcessInfo.processInfo.systemUptime;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
-    NSDictionary *report=@{@"result":message,@"build":@"RH6",@"revision":revision ?: @"",
+    NSDictionary *report=@{@"result":message,@"build":@"RH7",@"revision":revision ?: @"",
         @"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),
         @"pending":@(leases.count-(NSUInteger)confirmed),@"error":@(lastError),
         @"restoreAttempts":@(restoreAttempts),@"restored":@(restored),@"released":@(released),
@@ -222,13 +222,15 @@ static void status(NSString *message, BOOL active, BOOL force) {
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc==2 && !strcmp(argv[1],"--check")) return SFInspect(NO);
+        if (argc==2 && !strcmp(argv[1],"--selftest")) return SFInspect(YES);
         if (argc==2 && !strcmp(argv[1],"--diagnose")) return requestSnapshot();
         if (argc==2 && !strcmp(argv[1],"--status")) {
             NSDictionary *r=SFRead(SFStatusPath,0);
-            printf("RH6 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            printf("RH7 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
             if (!r) { puts("暂无服务回执"); return 1; }
-            if (![r[@"build"] isEqual:@"RH6"]) {
-                puts("非 RH6 回执，请检查服务是否已更新"); return 1;
+            if (![r[@"build"] isEqual:@"RH7"]) {
+                puts("非 RH7 回执，请检查服务是否已更新"); return 1;
             }
             if (!SFFresh(r)) { puts("回执过期，服务状态未知"); return 1; }
             printf("result=%s\nselected=%d confirmed=%d pending=%d error=%d age=%llds\n",
@@ -242,7 +244,11 @@ int main(int argc, char **argv) {
             puts(SFEventText(r,6).UTF8String);
             return 0;
         }
-        if (argc!=1 || !SFTarget() || geteuid()!=0) return 0;
+        if (argc!=1) {
+            fprintf(stderr,"usage: swapfixd --selftest | --check | --status | --diagnose\n");
+            return 2;
+        }
+        if (!SFTarget() || geteuid()!=0) return 0;
         memctl=(MemFn)dlsym(RTLD_DEFAULT,"memorystatus_control");
         pidpath=(PathFn)dlsym(RTLD_DEFAULT,"proc_pidpath");
         pidinfo=(InfoFn)dlsym(RTLD_DEFAULT,"proc_pidinfo");

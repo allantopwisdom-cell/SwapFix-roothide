@@ -8,7 +8,7 @@ static NSString *journal;
 #include <poll.h>
 #include <notify.h>
 static NSString *sampleFile,*selectionFile;
-#define SFProbeEvent "com.swapfix.rh071.snapshot.v6"
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v7"
 #define SFProbeFile sampleFile
 #define SFConfigPath selectionFile
 static NSDictionary *readFixture(NSString *path,uid_t ignored) { return SFRead(path,getuid()); }
@@ -73,7 +73,7 @@ int main(void) {
         close(fds[0]); close(fds[1]);
         unlink(sampleFile.fileSystemRepresentation);
         unlink(selectionFile.fileSystemRepresentation);
-        puts("RH6 rapid diagnostic requests delivered via pipe without policy changes");
+        puts("RH7 rapid diagnostic requests delivered via pipe without policy changes");
         // A 19-second gap used to allow a second adjustment on the same slot.
         // Leave the service clock independent of the host wall clock.
         trackSelection(ids);
@@ -134,8 +134,8 @@ int main(void) {
         assert(![snapshotPayload(SFPanelConfig(ids,YES)).description containsString:@"org.example"]);
         trackSelection(@[]);
         assert(!appStats.count && !cooldown(ids[0]));
-        puts("RH6 19-second replay blocked, independent restoration and 60/180/600 cooldown checks passed");
-        puts("RH6 separate band, data, combined events and session counter checks passed");
+        puts("RH7 19-second replay blocked, independent restoration and 60/180/600 cooldown checks passed");
+        puts("RH7 separate band, data, combined events and session counter checks passed");
         // A 24-second separation only bounds detection. Exercise the service
         // path, using simulated time, unchanged assertions and three slots.
         memset(modes,0,sizeof(modes));
@@ -171,7 +171,7 @@ int main(void) {
         assert(edits==before && ![snap.description containsString:@"org.example"]);
         assert([activityLine(third) containsString:@"冷却 55 秒"]);
         assert([activityLine(third) containsString:@"复核 40"]);
-        puts("RH6 24s replay passed: 12s matched, first observed change on disable, no policy write");
+        puts("RH7 24s replay passed: 12s matched, first observed change on disable, no policy write");
         testClock+=60;
         beginCycle(); enterMode(on,on); reconcile(ids); protect(ids);
         assert(confirmed==1 && rows[2].band==40);
@@ -199,8 +199,8 @@ int main(void) {
         assert(!liveTraces.count && [SFRead(journal,getuid())[@"format"] isEqual:@5]);
         assert(![[SFRead(journal,getuid())[@"events"] description] containsString:@"org.example"]);
         assert(![SFRead(journal,getuid()).description containsString:@"samples"]);
-        puts("RH6 before-close detection, per-mode counts, bounded traces and verified restore passed");
+        puts("RH7 before-close detection, per-mode counts, bounded traces and verified restore passed");
         unlink(journal.fileSystemRepresentation);
-        puts("RH6 three-app comparison: two routes to band 0 correctly distinguished");
+        puts("RH7 three-app comparison: two routes to band 0 correctly distinguished");
     }
 }

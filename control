@@ -1,8 +1,8 @@
 Package: com.swapfix.rh071
-Name: SwapFix 0.7.1 RH6 测试版
-Version: 0.7.1~rh6
+Name: SwapFix RH7 · 2.1.6 名单兼容版
+Version: 0.7.1~rh7
 Architecture: iphoneos-arm64e
-Description: iPhone15,3 20F66 | Swap 监测、档位时间线、冷却统计、分时运行统计及可选后台保护。无扩容或强制换出。
+Description: iPhone15,3 20F66 | 基于 0.7.1，支持原版 2.1.6 名单导入、Swap 监测、档位时间线及可选后台保护。无扩容或强制换出。
 Maintainer: SwapFix port team
 Author: gavin (original SwapFix), SwapFix port team
 Section: Tweaks

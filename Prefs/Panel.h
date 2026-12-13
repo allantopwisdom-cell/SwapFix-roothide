@@ -1,11 +1,11 @@
 #import <UIKit/UIKit.h>
 #include <notify.h>
-#import "../Common.h"
+#import "../Legacy.h"
 static inline NSDictionary *SFSettings(void) {
     return SFConfig(SFRead(SFConfigPath,501)) ?: @{@"enabled":@NO,@"protect_bids":@[]};
 }
 static inline void SFAlert(UIViewController *vc, NSString *message) {
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"SwapFix RH6" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"SwapFix RH7" message:message preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [vc presentViewController:a animated:YES completion:nil];
 }
@@ -23,4 +23,5 @@ static inline BOOL SFSave(UIViewController *vc, NSArray *bids, BOOL enabled) {
     return YES;
 }
 @interface SwapFixAppPicker : UITableViewController <UISearchBarDelegate>
+@property(nonatomic,copy) NSDictionary *legacyPreview;
 @end
