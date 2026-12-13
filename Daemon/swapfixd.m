@@ -1,513 +1,164 @@
-//
-//  swapfixd.m
-//  SwapFix roothide port — 守护进程入口
-//
-//  用法：
-//    swapfixd --probe         只读探测，打印报告后退出（第一次先跑这个）
-//    swapfixd --apply-once    跑一次应用流程后退出（仍遵守启用开关）
-//    swapfixd --enable        写入启用标记并立刻应用一次
-//    swapfixd --disable       关闭启用标记（已建立的 swapfile 需重启回收）
-//    swapfixd                 常驻（LaunchDaemon）
-//
-//  安全模型：安装后默认只探测不写；只有显式启用后才会写内核。
-//
-
-#import <Foundation/Foundation.h>
-#import "sf_kernel.h"
-#import "sf_locate.h"
-#import "sf_apply.h"
-
-#include <sys/stat.h>
-#include <sys/sysctl.h>
-#include <unistd.h>
-#include <stdarg.h>
-#include <string.h>
-#include <time.h>
+// Adapted from gavin's SwapFix 0.7.1. No kernel memory access.
+#import "../Common.h"
 #include <signal.h>
-#include <glob.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <time.h>
 
-extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
-extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
+typedef int (*MemFn)(uint32_t,int32_t,uint32_t,void *,size_t);
+typedef int (*PathFn)(int,void *,uint32_t);
+typedef int (*InfoFn)(int,int,uint64_t,void *,int);
+static MemFn memctl;
+static PathFn pidpath;
+static InfoFn pidinfo;
+static volatile sig_atomic_t stopping;
+static NSMutableDictionary *leases;
+static int lastError;
+static int confirmed;
 
-#define SF_MEMSTATUS_CMD_GET_PRIORITY_LIST 1
-#define SF_MEMSTATUS_CMD_SET_PRIORITY_PROPERTIES 2
-#define SF_MEMSTATUS_STATE_FROZEN 0x02
-#define SF_MEMSTATUS_STATE_ASSERTION 0x40
+static void stopService(int sig) { (void)sig; stopping=1; }
+static uint64_t uniqueID(int pid) {
+    struct { unsigned char uuid[16]; uint64_t unique,parent; int32_t version;
+        uint32_t reserved; uint64_t reserved2[2]; } i={0};
+    return pidinfo(pid,17,0,&i,sizeof(i))==(int)sizeof(i) ? i.unique : 0;
+}
+static NSString *appID(int pid) {
+    char buf[4096]={0};
+    if (pidpath(pid,buf,sizeof(buf)-1)<=0) return nil;
+    NSString *path=[NSString stringWithUTF8String:buf];
+    if ([path hasPrefix:@"/private/"]) path=[path substringFromIndex:8];
+    NSString *prefix=@"/var/containers/Bundle/Application/";
+    if (![path hasPrefix:prefix]) return nil;
+    NSArray *parts=[[path substringFromIndex:prefix.length] componentsSeparatedByString:@"/"];
+    if (parts.count!=3 || ![[NSUUID alloc] initWithUUIDString:parts[0]] ||
+        ![parts[1] hasSuffix:@".app"]) return nil;
+    NSString *plist=[path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"Info.plist"];
+    NSDictionary *d=[NSDictionary dictionaryWithContentsOfFile:plist];
+    if (![path.lastPathComponent isEqual:d[@"CFBundleExecutable"]]) return nil;
+    return SFValidID(d[@"CFBundleIdentifier"]) ? d[@"CFBundleIdentifier"] : nil;
+}
+static BOOL current(int pid, SFEntry *e) {
+    return memctl(1,pid,0,e,sizeof(*e))==(int)sizeof(*e) && e->pid==pid;
+}
+static BOOL persist(NSDictionary *d) {
+    if (!SFWrite(SFJournalPath,d,0600)) { lastError=EIO; return NO; }
+    leases=[d mutableCopy];
+    return YES;
+}
+static void forget(NSString *key) {
+    NSMutableDictionary *d=[leases mutableCopy];
+    [d removeObjectForKey:key];
+    persist(d);
+}
+static BOOL change(SFEntry before, uint64_t identity, BOOL restore) {
+    SFEntry check={0};
+    if (!SFEligible(before,restore) || !current(before.pid,&check) ||
+        !SFUnchanged(before,check,identity,uniqueID(before.pid))) { lastError=EAGAIN; return NO; }
+    SFProperties props={restore ? SFIdle : SFBackground,before.data};
+    if (memctl(2,before.pid,0,&props,sizeof(props))!=0) { lastError=errno ?: EIO; return NO; }
+    if (!current(before.pid,&check) || check.band!=props.band || check.data!=before.data ||
+        uniqueID(before.pid)!=identity) { lastError=EAGAIN; return NO; }
+    return YES;
+}
 
-typedef struct {
-    pid_t pid;
-    int32_t priority;
-    uint64_t user_data;
-    int32_t limit;
-    uint32_t state;
-} sf_memstatus_entry_t;
-
-typedef struct {
-    int32_t priority;
-    uint64_t user_data;
-} sf_memstatus_props_t;
-
-_Static_assert(sizeof(sf_memstatus_entry_t) == 24, "entry must be 24 bytes");
-_Static_assert(sizeof(sf_memstatus_props_t) == 16, "props must be 16 bytes");
-
-static NSString *gJbroot = nil;
-static NSString *gPrefsPath = nil;
-static NSString *gStatusPath = nil;
-static NSString *gLogPath = nil;
-static NSString *gBackupPath = nil;
-
-static void SFLogv(NSString *fmt, va_list ap, BOOL echo)
-{
-    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
-    NSDateFormatter *df = [[NSDateFormatter alloc] init];
-    df.dateFormat = @"MM-dd HH:mm:ss";
-    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], msg];
-
-    if (echo) fputs(line.UTF8String, stderr);
-    if (gLogPath.length) {
-        NSFileManager *fm = [NSFileManager defaultManager];
-        [fm createDirectoryAtPath:[gLogPath stringByDeletingLastPathComponent]
-            withIntermediateDirectories:YES attributes:nil error:nil];
-        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:gLogPath];
-        if (!fh) {
-            [fm createFileAtPath:gLogPath contents:nil attributes:nil];
-            fh = [NSFileHandle fileHandleForWritingAtPath:gLogPath];
+// Only undo changes that still match our saved process identity and observed state.
+static void reconcile(NSArray *chosen) {
+    for (NSString *key in leases.allKeys) {
+        NSDictionary *r=leases[key];
+        int pid=key.intValue;
+        SFEntry e={0};
+        errno=0;
+        if (!current(pid,&e)) {
+            if (errno==ESRCH) forget(key);
+            else lastError=errno ?: EIO;
+            continue;
         }
-        @try {
-            [fh seekToEndOfFile];
-            [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-            [fh closeFile];
-        } @catch (NSException *e) { (void)e; }
+        uint64_t id0=uniqueID(pid);
+        if (!id0) { lastError=EACCES; continue; }
+        if (id0!=[r[@"id"] unsignedLongLongValue] || e.band!=SFBackground ||
+            e.data!=[r[@"data"] unsignedLongLongValue]) { forget(key); continue; }
+        if (!SFEligible(e,YES)) continue;
+        if (![appID(pid) isEqual:r[@"bid"]]) { lastError=EAGAIN; continue; }
+        if ([chosen containsObject:r[@"bid"]]) { confirmed++; continue; }
+        if (change(e,id0,YES)) forget(key);
     }
 }
-
-static void SFLog(NSString *fmt, ...) { va_list ap; va_start(ap, fmt); SFLogv(fmt, ap, NO); va_end(ap); }
-static void SFPrint(NSString *fmt, ...) { va_list ap; va_start(ap, fmt); SFLogv(fmt, ap, YES); va_end(ap); }
-
-static NSString *SysctlString(const char *name)
-{
-    char buf[128] = {0};
-    size_t len = sizeof(buf) - 1;
-    if (sysctlbyname(name, buf, &len, NULL, 0) != 0) return nil;
-    return [NSString stringWithUTF8String:buf];
-}
-
-static NSString *SwapUsageString(void)
-{
-    struct { uint64_t total; uint64_t avail; uint64_t used; uint32_t pagesize; int32_t encrypted; } u;
-    memset(&u, 0, sizeof(u));
-    size_t len = sizeof(u);
-    if (sysctlbyname("vm.swapusage", &u, &len, NULL, 0) != 0) return @"(读不到)";
-    return [NSString stringWithFormat:@"total=%.1fMB used=%.1fMB free=%.1fMB page=%u",
-            u.total / 1048576.0, u.used / 1048576.0, u.avail / 1048576.0, u.pagesize];
-}
-
-#pragma mark - 路径
-
-static void SetupPaths(void)
-{
-    // RootHide：CFFIXED_USER_HOME 形如 /var/containers/Bundle/Application/.jbroot-*/var/mobile/...
-    NSString *home = [[[NSProcessInfo processInfo] environment] objectForKey:@"CFFIXED_USER_HOME"];
-    if (home.length) {
-        NSRange r = [home rangeOfString:@"/var/mobile"];
-        if (r.location != NSNotFound && r.location > 0) {
-            gJbroot = [home substringToIndex:r.location];
-        }
-    }
-    if (!gJbroot) {
-        glob_t g;
-        memset(&g, 0, sizeof(g));
-        // 本机实测：roothide 3.0.13-30 的 jbroot 在 Shared/AppGroup（容器组布局），优先匹配
-        const char *pats[] = {
-            "/var/containers/Shared/AppGroup/.jbroot-*",
-            "/var/containers/Bundle/Application/.jbroot-*",
-        };
-        for (size_t i = 0; i < sizeof(pats) / sizeof(pats[0]) && !gJbroot; i++) {
-            memset(&g, 0, sizeof(g));
-            if (glob(pats[i], 0, NULL, &g) == 0 && g.gl_pathc > 0) {
-                gJbroot = [NSString stringWithUTF8String:g.gl_pathv[0]];
-            }
-            globfree(&g);
-        }
-    }
-    if (!gJbroot) gJbroot = @"/var/jb";
-
-    NSString *prefsDir = [gJbroot stringByAppendingString:@"/var/mobile/Library/Preferences"];
-    NSString *logsDir = [gJbroot stringByAppendingString:@"/var/mobile/Library/Logs"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
-    [[NSFileManager defaultManager] createDirectoryAtPath:logsDir withIntermediateDirectories:YES attributes:nil error:nil];
-
-    gPrefsPath = [prefsDir stringByAppendingPathComponent:@"com.gavin.swapfix.plist"];
-    gStatusPath = [prefsDir stringByAppendingPathComponent:@"swapfix.status.json"];
-    gLogPath = [logsDir stringByAppendingPathComponent:@"swapfixd.log"];
-    gBackupPath = [gJbroot stringByAppendingString:@"/var/mobile/swapfix.protect.backup.json"];
-}
-
-#pragma mark - 配置与启用开关
-
-static NSDictionary *LoadPrefs(void)
-{
-    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:gPrefsPath];
-    if (!d) return @{};
-    if (!d[@"protect_bids"]) {
-        // N20 修复：备份文件不存在时 dataWithContentsOfFile 返回 nil，
-        // 直接交给 NSJSONSerialization 会抛 "data parameter is nil" 异常
-        // （真机 --enable 崩溃：2026-12-08 11:28 实测）。必须先判空。
-        NSData *backupData = [NSData dataWithContentsOfFile:gBackupPath];
-        if (backupData.length > 0) {
-            NSArray *backup = [NSJSONSerialization JSONObjectWithData:backupData options:0 error:nil];
-            if ([backup isKindOfClass:[NSArray class]]) {
-                NSMutableDictionary *m = [d mutableCopy];
-                m[@"protect_bids"] = backup;
-                d = m;
-            }
-        }
-    }
-    return d;
-}
-
-static BOOL ApplyEnabled(void)
-{
-    // 默认不写内核：只有设置面板里的「启用内核写入」开关（enable_apply）或 CLI --enable 打开后才会写。
-    NSDictionary *prefs = LoadPrefs();
-    return [prefs[@"enable_apply"] boolValue];
-}
-
-static BOOL SetApplyEnabled(BOOL on)
-{
-    NSMutableDictionary *d = [LoadPrefs() mutableCopy];
-    d[@"enable_apply"] = @(on);
-    return [d writeToFile:gPrefsPath atomically:YES];
-}
-
-static void BackupProtectList(NSArray *bids)
-{
-    if (![bids isKindOfClass:[NSArray class]]) return;
-    NSData *d = [NSJSONSerialization dataWithJSONObject:bids options:0 error:nil];
-    [d writeToFile:gBackupPath atomically:YES];
-}
-
-static void TrimLog(void)
-{
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSDictionary *attr = [fm attributesOfItemAtPath:gLogPath error:nil];
-    unsigned long long size = [[attr objectForKey:NSFileSize] unsignedLongLongValue];
-    if (size < 256 * 1024) return;
-    NSData *d = [NSData dataWithContentsOfFile:gLogPath];
-    if (d.length < 128 * 1024) return;
-    NSData *tail = [d subdataWithRange:NSMakeRange(d.length - 128 * 1024, 128 * 1024)];
-    [tail writeToFile:gLogPath atomically:YES];
-}
-
-#pragma mark - 状态
-
-static void WriteStatus(SFKernel *k, SFLocator *loc, SFApplyResult *r, NSString *mode)
-{
-    NSMutableDictionary *d = [NSMutableDictionary dictionary];
-    d[@"time"] = @([[NSDate date] timeIntervalSince1970]);
-    d[@"mode"] = mode ?: @"apply";
-    d[@"device"] = SysctlString("hw.machine") ?: @"?";
-    d[@"osversion"] = SysctlString("kern.osversion") ?: @"?";
-    d[@"kernelReady"] = @(k.ready);
-    d[@"readOnly"] = @(k.readOnly);
-    d[@"enabled"] = @(ApplyEnabled());
-    d[@"loadPath"] = k.loadPath ?: @"";
-    d[@"loadError"] = k.loadError ?: @"";
-    d[@"base"] = [NSString stringWithFormat:@"0x%llx", k.base];
-    d[@"slide"] = [NSString stringWithFormat:@"0x%llx", k.slide];
-    d[@"swapTriple"] = [NSString stringWithFormat:@"0x%llx", loc.swapTriple];
-    d[@"vmConfig"] = [NSString stringWithFormat:@"0x%llx", loc.vmConfigAddr];
-
-    NSMutableDictionary *ps = [NSMutableDictionary dictionary];
-    for (NSString *key in loc.params) {
-        SFParam *p = loc.params[key];
-        ps[key] = @{@"addr": [NSString stringWithFormat:@"0x%llx", p.addr],
-                    @"found": @(p.found), @"verified": @(p.verified),
-                    @"old": @(p.oldValue), @"note": p.note ?: @""};
-    }
-    d[@"params"] = ps;
-    if (r) {
-        d[@"applied"] = r.applied ?: @[];
-        d[@"skipped"] = r.skipped ?: @[];
-        d[@"errors"] = r.errors ?: @[];
-    }
-    d[@"log"] = loc.log ?: @[];
-
-    NSData *json = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingPrettyPrinted error:nil];
-    [json writeToFile:gStatusPath atomically:YES];
-}
-
-#pragma mark - 主流程
-
-static void RunApply(BOOL probeOnly, int *outRC)
-{
-    if (outRC) *outRC = 0;
-    if (!probeOnly && !ApplyEnabled()) {
-        SFLog(@"未启用（enable_apply 未开），本次只探测不写内核");
-        probeOnly = YES;
-    }
-
-    SFKernel *k = [SFKernel new];
-    if (![k load]) {
-        SFLog(@"内核访问不可用：%@", k.loadError);
-        SFApplyResult *r = [SFApplyResult new];
-        [r.errors addObject:k.loadError ?: @"内核访问不可用"];
-        WriteStatus(k, [[SFLocator alloc] initWithKernel:k], r, probeOnly ? @"probe" : @"apply");
-        if (outRC) *outRC = 1;
-        return;
-    }
-
-    SFLog(@"kernel base=0x%llx slide=0x%llx via %@ readonly=%d",
-          k.base, k.slide, k.loadPath.lastPathComponent, k.readOnly);
-
-    SFLocator *loc = [[SFLocator alloc] initWithKernel:k];
-    [loc locateAll];
-    for (NSString *line in loc.log) SFLog(@"%@", line);
-
-    NSDictionary *prefs = LoadPrefs();
-    BackupProtectList(prefs[@"protect_bids"]);
-
-    NSMutableDictionary *targets = [NSMutableDictionary dictionary];
-    targets[@"swap_gb"] = @([prefs[@"swap_gb"] doubleValue] > 0 ? [prefs[@"swap_gb"] doubleValue] : 2.0);
-    targets[@"swap_all_apps"] = prefs[@"swap_all_apps"] ? @([prefs[@"swap_all_apps"] boolValue]) : @YES;
-    targets[@"patch_vm_config"] = @([prefs[@"patch_vm_config"] boolValue]);
-    targets[@"probe_only"] = @(probeOnly);
-
-    SFApplyResult *r = [SFApply applyKernel:k locator:loc targets:targets];
-    for (NSString *s in r.applied) SFLog(@"[OK] %@", s);
-    for (NSString *s in r.skipped) SFLog(@"[--] %@", s);
-    for (NSString *s in r.errors) SFLog(@"[!!] %@", s);
-
-    WriteStatus(k, loc, r, probeOnly ? @"probe" : @"apply");
-    if (outRC) *outRC = (r.errors.count > 0) ? 1 : 0;
-
-    if (probeOnly) {
-        SFPrint(@"\n===== SwapFix 只读探测报告 =====");
-        SFPrint(@"device=%@  osversion=%@", SysctlString("hw.machine") ?: @"?", SysctlString("kern.osversion") ?: @"?");
-        SFPrint(@"libjailbreak=%@", k.loadPath ?: @"-");
-        SFPrint(@"kernel base=0x%llx  slide=0x%llx  writable=%d", k.base, k.slide, !k.readOnly);
-        SFPrint(@"vm.swapusage: %@", SwapUsageString());
-        SFPrint(@"--- 内核段表 ---");
-        for (NSString *name in k.segmentNames) {
-            uint64_t va = 0, sz = 0;
-            if ([k segmentNamed:name va:&va size:&sz]) SFPrint(@"  %-14@ 0x%llx  size=0x%llx", name, va, sz);
-        }
-        SFPrint(@"--- 已定位参数 ---");
-        NSArray *keys = [loc.params.allKeys sortedArrayUsingSelector:@selector(compare:)];
-        for (NSString *key in keys) {
-            SFParam *p = loc.params[key];
-            if (p.found && p.verified) {
-                SFPrint(@"[+] %-18@ 0x%llx  %-18@ 当前=%llu", key, p.addr, [k describeAddress:p.addr], p.oldValue);
-            } else {
-                SFPrint(@"[-] %-18@ %@", key, p.note ?: @"未定位");
-            }
-        }
-        SFPrint(@"--- 定位日志 ---");
-        for (NSString *line in loc.log) SFPrint(@"%@", line);
-        SFPrint(@"--- 将执行 ---");
-        for (NSString *s in r.applied) SFPrint(@"[OK] %@", s);
-        for (NSString *s in r.skipped) SFPrint(@"[--] %@", s);
-        for (NSString *s in r.errors) SFPrint(@"[!!] %@", s);
-        SFPrint(@"==============================");
-        if (!ApplyEnabled()) {
-            SFPrint(@"当前为只读模式。确认以上结果无误后执行：");
-            SFPrint(@"  /var/jb/usr/local/bin/swapfixd --enable");
-        }
+static void protect(NSArray *chosen) {
+    if (!chosen.count || leases.count>=SFMaxApps || stopping) return;
+    SFEntry rows[65536/sizeof(SFEntry)];
+    int bytes=memctl(1,0,0,rows,sizeof(rows));
+    if (bytes<0 || bytes>(int)sizeof(rows) || bytes%sizeof(SFEntry)) { lastError=errno ?: EINVAL; return; }
+    NSMutableSet *wanted=[NSMutableSet setWithArray:chosen];
+    for (NSDictionary *r in leases.allValues) [wanted removeObject:r[@"bid"]];
+    for (size_t i=0;i<(size_t)bytes/sizeof(SFEntry) && wanted.count && !stopping;i++) {
+        SFEntry e=rows[i];
+        if (!SFEligible(e,NO) || leases.count>=SFMaxApps) continue;
+        NSString *key=@(e.pid).stringValue;
+        if (leases[key]) continue;
+        uint64_t id0=uniqueID(e.pid);
+        if (!id0) { lastError=EACCES; continue; }
+        NSString *bid=appID(e.pid);
+        if (!bid || ![wanted containsObject:bid]) continue;
+        NSMutableDictionary *next=[leases mutableCopy];
+        next[key]=@{@"bid":bid,@"id":@(id0),@"data":@(e.data)};
+        if (!persist(next)) return;
+        if (change(e,id0,NO)) confirmed++;
+        [wanted removeObject:bid];
     }
 }
-
-#pragma mark - 后台保护
-
-static NSString *BidForPid(pid_t pid, NSMutableDictionary<NSNumber *, NSString *> *cache)
-{
-    NSNumber *key = @(pid);
-    NSString *cached = cache[key];
-    if (cached) return cached.length > 0 ? cached : nil;
-
-    char buf[4096];
-    int len = proc_pidpath(pid, buf, sizeof(buf));
-    if (len <= 0) { cache[key] = @""; return nil; }
-    NSString *path = [NSString stringWithUTF8String:buf];
-    if ([path hasPrefix:@"/System/Library/CoreServices/"]) { cache[key] = @""; return nil; }
-    NSRange appRange = [path rangeOfString:@".app/"];
-    if (appRange.location == NSNotFound) { cache[key] = @""; return nil; }
-    NSString *appDir = [path substringToIndex:appRange.location + 4];
-    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
-                          [appDir stringByAppendingPathComponent:@"Info.plist"]];
-    NSString *bid = info[@"CFBundleIdentifier"];
-    if ([bid isKindOfClass:[NSString class]] && bid.length > 0) { cache[key] = bid; return bid; }
-    cache[key] = @"";
-    return nil;
-}
-
-static NSMutableSet<NSNumber *> *SFGetPromotedPids(void)
-{
-    static NSMutableSet<NSNumber *> *set;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ set = [NSMutableSet set]; });
-    return set;
-}
-
-static void ProtectPass(NSSet<NSString *> *protectedBids,
-                        NSMutableDictionary<NSNumber *, NSString *> *pidCache)
-{
-    const size_t bufSize = 65536;
-    void *buf = malloc(bufSize);
-    if (!buf) return;
-
-    int bytes = memorystatus_control(SF_MEMSTATUS_CMD_GET_PRIORITY_LIST, 0, 0, buf, bufSize);
-    if (bytes <= 0) { free(buf); return; }
-
-    int count = bytes / (int)sizeof(sf_memstatus_entry_t);
-    sf_memstatus_entry_t *entries = (sf_memstatus_entry_t *)buf;
-    NSMutableSet<NSNumber *> *livePids = [NSMutableSet setWithCapacity:count];
-    NSMutableSet<NSNumber *> *promoted = SFGetPromotedPids();
-    BOOL didChange = NO;
-
-    for (int i = 0; i < count; i++) {
-        pid_t pid = entries[i].pid;
-        if (pid <= 0) continue;
-        [livePids addObject:@(pid)];
-        if (entries[i].state & SF_MEMSTATUS_STATE_ASSERTION) continue;   // 前台/关键进程
-
-        NSString *bid = BidForPid(pid, pidCache);
-        int32_t curPrio = entries[i].priority;
-
-        if (bid && [protectedBids containsObject:bid]) {
-            if (curPrio != 95) {
-                sf_memstatus_props_t props = { .priority = 95, .user_data = 0 };
-                int rc = memorystatus_control(SF_MEMSTATUS_CMD_SET_PRIORITY_PROPERTIES, pid, 0, &props, sizeof(props));
-                SFLog(@"protect pid=%d %d->95 %@ rc=%d", pid, curPrio, bid, rc);
-                if (rc == 0) { [promoted addObject:@(pid)]; didChange = YES; }
-            } else {
-                [promoted addObject:@(pid)];
-            }
-        } else {
-            // 未被保护：只把本进程提升过的 pid 降回 20（名单清空/移除后也能恢复，N06）
-            if (curPrio == 95 && [promoted containsObject:@(pid)]) {
-                sf_memstatus_props_t props = { .priority = 20, .user_data = 0 };
-                int rc = memorystatus_control(SF_MEMSTATUS_CMD_SET_PRIORITY_PROPERTIES, pid, 0, &props, sizeof(props));
-                SFLog(@"restore pid=%d 95->20 rc=%d", pid, rc);
-                if (rc == 0) { [promoted removeObject:@(pid)]; didChange = YES; }
-            } else if (curPrio != 95) {
-                [promoted removeObject:@(pid)];
-            }
-        }
+static BOOL validJournal(NSDictionary *d) {
+    if (!d || d.count>SFMaxApps) return NO;
+    for (NSString *key in d) {
+        NSDictionary *r=d[key];
+        if (key.intValue<=1 || ![key isEqual:@(key.intValue).stringValue] ||
+            ![r isKindOfClass:NSDictionary.class] || !SFValidID(r[@"bid"]) ||
+            ![r[@"id"] isKindOfClass:NSNumber.class] || ![r[@"id"] unsignedLongLongValue] ||
+            ![r[@"data"] isKindOfClass:NSNumber.class]) return NO;
     }
-
-    for (NSNumber *pidKey in [pidCache allKeys]) {
-        if (![livePids containsObject:pidKey]) [pidCache removeObjectForKey:pidKey];
-    }
-    NSMutableArray<NSNumber *> *gone = [NSMutableArray array];
-    for (NSNumber *pidKey in promoted) if (![livePids containsObject:pidKey]) [gone addObject:pidKey];
-    for (NSNumber *pidKey in gone) [promoted removeObject:pidKey];
-    free(buf);
-
-    // N06：写后核验——重新取列表确认提升过且仍在列表中的 pid 实际处于 95。
-    if (didChange) {
-        void *vb = malloc(bufSize);
-        if (vb) {
-            int vbytes = memorystatus_control(SF_MEMSTATUS_CMD_GET_PRIORITY_LIST, 0, 0, vb, bufSize);
-            if (vbytes > 0) {
-                int vcount = vbytes / (int)sizeof(sf_memstatus_entry_t);
-                sf_memstatus_entry_t *ventries = (sf_memstatus_entry_t *)vb;
-                for (NSNumber *pidKey in promoted) {
-                    BOOL found95 = NO;
-                    for (int i = 0; i < vcount; i++) {
-                        if (ventries[i].pid == pidKey.intValue) {
-                            found95 = (ventries[i].priority == 95);
-                            break;
-                        }
-                    }
-                    if (!found95) SFLog(@"protect verify FAIL pid=%@", pidKey);
-                }
-            }
-            free(vb);
-        }
-    }
+    return YES;
 }
-
-static NSArray<NSString *> *ProtectBIDs(NSDictionary *prefs)
-{
-    id arr = prefs[@"protect_bids"];
-    if ([arr isKindOfClass:[NSArray class]]) return arr;
-    return @[];
+static void status(NSString *message) {
+    NSDictionary *report=@{@"ts":@((long long)time(NULL)),@"result":message,
+        @"confirmed":@(confirmed),@"pending":@(leases.count-confirmed),@"error":@(lastError)};
+    if (!SFWrite(SFStatusPath,report,0644)) fprintf(stderr,"status write failed\n");
 }
-
-#pragma mark - main
-
-int main(int argc, char *argv[])
-{
+int main(int argc, char **argv) {
     @autoreleasepool {
-        SetupPaths();
-
-        BOOL probe = NO, once = NO;
-        int enable = -1;
-        for (int i = 1; i < argc; i++) {
-            if (strcmp(argv[i], "--probe") == 0) probe = YES;
-            else if (strcmp(argv[i], "--apply-once") == 0) once = YES;
-            else if (strcmp(argv[i], "--enable") == 0) enable = 1;
-            else if (strcmp(argv[i], "--disable") == 0) enable = 0;
+        if (argc==2 && !strcmp(argv[1],"--status")) {
+            printf("target=%s %s\n%s\n", SFTarget()?"match":"mismatch",SFSwapText().UTF8String,
+                (SFRead(SFStatusPath,0).description ?: @"no service report").UTF8String);
+            return 0;
         }
-
-        NSString *machine = SysctlString("hw.machine") ?: @"?";
-        NSString *osver = SysctlString("kern.osversion") ?: @"?";
-        SFLog(@"swapfixd start (probe=%d once=%d enable=%d) device=%@ os=%@ jbroot=%@",
-              probe, once, enable, machine, osver, gJbroot);
-
-        if (enable >= 0) {
-            if (!SetApplyEnabled(enable == 1)) {
-                SFPrint(@"写入开关失败：%@", gPrefsPath);
-                return 1;
-            }
-            SFPrint(enable ? @"已启用，开始应用内核参数" : @"已关闭，只探测不写。");
-            if (enable == 0) return 0;
-            int rc = 0;
-            RunApply(NO, &rc);
-            return rc;
-        }
-
-        if (probe) {
-            int rc = 0;
-            RunApply(YES, &rc);
-            return rc;
-        }
-
-        int rc = 0;
-        RunApply(NO, &rc);
-        if (once) return rc;
-
-        // 常驻：配置变化重跑，定期补保护档位
-        NSDate *prefsMTime = nil;
-        NSDictionary *attr = [[NSFileManager defaultManager] attributesOfItemAtPath:gPrefsPath error:nil];
-        prefsMTime = attr.fileModificationDate;
-
-        NSMutableDictionary<NSNumber *, NSString *> *pidCache = [NSMutableDictionary dictionary];
-        time_t lastProtect = 0;
-        while (1) {
+        if (argc!=1 || !SFTarget() || geteuid()!=0) return 0;
+        memctl=(MemFn)dlsym(RTLD_DEFAULT,"memorystatus_control");
+        pidpath=(PathFn)dlsym(RTLD_DEFAULT,"proc_pidpath");
+        pidinfo=(InfoFn)dlsym(RTLD_DEFAULT,"proc_pidinfo");
+        if (!memctl || !pidpath || !pidinfo) { status(@"系统接口不可用"); return 0; }
+        struct stat st;
+        if (lstat([SFJournalPath fileSystemRepresentation],&st)==0) {
+            leases=[SFRead(SFJournalPath,0) mutableCopy];
+            if (!validJournal(leases)) { status(@"恢复记录异常，服务暂停"); return 0; }
+        } else if (errno==ENOENT) leases=[NSMutableDictionary dictionary];
+        else { status(@"无法读取恢复记录"); return 0; }
+        signal(SIGTERM,stopService); signal(SIGINT,stopService);
+        while (!stopping) {
             @autoreleasepool {
-                NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:gPrefsPath error:nil];
-                NSDate *m = a.fileModificationDate;
-                if (m && ![m isEqualToDate:prefsMTime]) {
-                    prefsMTime = m;
-                    SFLog(@"配置变化，重新应用");
-                    RunApply(NO, NULL);
+                lastError=confirmed=0;
+                NSDictionary *p=SFConfig(SFRead(SFConfigPath,501));
+                BOOL enabled=[p[@"enabled"] boolValue];
+                NSArray *chosen=enabled ? p[@"protect_bids"] : @[];
+                reconcile(chosen);
+                protect(chosen);
+                status(!p ? @"无有效配置，保护关闭" : enabled ? @"已启用，等待符合条件的 App" : @"保护关闭");
+                for (int i=0;i<((chosen.count||leases.count)?12:60) && !stopping;i+=3) {
+                    sleep(3);
+                    if (![(SFConfig(SFRead(SFConfigPath,501)) ?: @{}) isEqual:(p ?: @{})]) break;
                 }
-
-                time_t now = time(NULL);
-                if (now - lastProtect >= 20) {
-                    lastProtect = now;
-                    NSDictionary *prefs = LoadPrefs();
-                    NSArray *bids = ProtectBIDs(prefs);
-                    // N05：保护写内核同样受 enable_apply 门控；名单清空时也要跑一次以恢复 95→20。
-                    if (ApplyEnabled()) {
-                        ProtectPass([NSSet setWithArray:bids], pidCache);
-                    }
-                    TrimLog();
-                }
-                sleep(5);
             }
         }
+        lastError=confirmed=0;
+        reconcile(@[]);
+        status(@"服务已停止");
     }
     return 0;
 }

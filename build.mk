@@ -10,4 +10,4 @@ THEOS_PACKAGE_SCHEME ?= roothide
 ifneq ($(THEOS_PACKAGE_SCHEME),roothide)
 $(error SwapFix roothide port only supports roothide scheme)
 endif
-TARGET = iphone:clang:16.5:15.0
+TARGET = iphone:clang:16.5:16.5

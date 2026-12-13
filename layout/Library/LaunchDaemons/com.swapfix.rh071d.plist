@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.gavin.swapfixd</string>
+	<string>com.swapfix.rh071d</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/usr/local/bin/swapfixd</string>
@@ -15,7 +15,7 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<true/>
+	<dict><key>SuccessfulExit</key><false/></dict>
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>ThrottleInterval</key>

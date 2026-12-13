@@ -1,9 +1,7 @@
-name: Build SwapFix roothide
+name: SwapFix 071 RH 20F66
 on:
   push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
+    branches: [port-071-20f66]
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,16 +17,18 @@ env:
   SDK_REVISION: 0222fd5413cf4b9af096f37b4621afa2688572f7
 jobs:
   build:
-    # macos-15(arm64) 在免费额度上排队超时（2026-12-08 实测 job 未被获取）；
-    # macos-15-intel 容量充足（同方案同钉版的 AbyssSwapFix 亦用此标签）。
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # 使用镜像预装 Xcode（省去 3.4GB 下载）；iPhoneOS16.5.sdk 由 theos/sdks 提供，
-      # theos 交叉编译与宿主架构无关，arm64 宿主即可。
+      - name: Test device, process policy and local configuration
+        run: |
+          clang -Wall -Werror tests/policy.c -o "$RUNNER_TEMP/policy"
+          "$RUNNER_TEMP/policy"
+          clang -fobjc-arc -framework Foundation tests/config.m -o "$RUNNER_TEMP/check-config"
+          "$RUNNER_TEMP/check-config"
       - uses: actions/checkout@v4
         with:
           repository: roothide/theos
@@ -66,7 +66,7 @@ jobs:
       - name: 上传交付工件
         uses: actions/upload-artifact@v4
         with:
-          name: packages-roothide
+          name: SwapFix-071-20F66
           path: |
             packages/roothide/*.deb
             packages/roothide/payload.tar.gz

@@ -52,7 +52,7 @@ def main():
         if ': ' in line:
             k, v = line.split(': ', 1)
             fields[k] = v.strip()
-    assert fields.get('Package') == 'com.gavin.swapfix', fields.get('Package')
+    assert fields.get('Package') == 'com.swapfix.rh071', fields.get('Package')
     assert fields.get('Architecture') == 'iphoneos-arm64e', fields.get('Architecture')
     assert 'preferenceloader' in fields.get('Depends', ''), fields.get('Depends')
     print('control OK:', fields.get('Package'), fields.get('Version'))
@@ -65,7 +65,7 @@ def main():
         'Library/PreferenceBundles/SwapFix.bundle/SwapFix',
         'Library/PreferenceBundles/SwapFix.bundle/Info.plist',
         'Library/PreferenceLoader/Preferences/SwapFix.plist',
-        'Library/LaunchDaemons/com.gavin.swapfixd.plist',
+        'Library/LaunchDaemons/com.swapfix.rh071d.plist',
     }
     for e in expect:
         assert e in names, 'missing payload: ' + e

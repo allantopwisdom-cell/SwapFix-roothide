@@ -3,8 +3,8 @@ include $(THEOS)/makefiles/common.mk
 
 # —— 守护进程 swapfixd ——
 TOOL_NAME = swapfixd
-swapfixd_FILES = Daemon/swapfixd.m Kernel/sf_kernel.m Kernel/sf_locate.m Kernel/sf_apply.m
-swapfixd_CFLAGS = -fobjc-arc -I./Kernel -I./Daemon
+swapfixd_FILES = Daemon/swapfixd.m
+swapfixd_CFLAGS = -fobjc-arc -I.
 swapfixd_FRAMEWORKS = Foundation CoreFoundation
 swapfixd_LIBRARIES = roothide
 swapfixd_INSTALL_PATH = /usr/local/bin
