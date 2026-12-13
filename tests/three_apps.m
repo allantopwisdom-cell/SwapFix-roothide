@@ -8,7 +8,7 @@ static NSString *journal;
 #include <poll.h>
 #include <notify.h>
 static NSString *sampleFile,*selectionFile;
-#define SFProbeEvent "com.swapfix.rh071.snapshot.v5"
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v6"
 #define SFProbeFile sampleFile
 #define SFConfigPath selectionFile
 static NSDictionary *readFixture(NSString *path,uid_t ignored) { return SFRead(path,getuid()); }
@@ -73,7 +73,7 @@ int main(void) {
         close(fds[0]); close(fds[1]);
         unlink(sampleFile.fileSystemRepresentation);
         unlink(selectionFile.fileSystemRepresentation);
-        puts("RH5 rapid diagnostic requests delivered via pipe without policy changes");
+        puts("RH6 rapid diagnostic requests delivered via pipe without policy changes");
         // A 19-second gap used to allow a second adjustment on the same slot.
         // Leave the service clock independent of the host wall clock.
         trackSelection(ids);
@@ -92,6 +92,8 @@ int main(void) {
         beginCycle(); reconcile(one); protect(one);
         assert(!attempted && !confirmed && policyScans==oldScans && skippedScans==1);
         assert(cooldown(ids[0])==41 && coolingInterval(one,20)==41);
+        assert([appStats[ids[0]][@"blocked"] intValue]==1);
+        assert(!appStats[ids[1]][@"blocked"]);
         assert([SFSnapshot(SFPanelConfig(ids,YES)) containsString:@"冷却 41 秒"]);
         assert([activityLine(ids[0]) containsString:@"上次释放"]);
         // Independent second item can still be adjusted and restored immediately.
@@ -132,9 +134,73 @@ int main(void) {
         assert(![snapshotPayload(SFPanelConfig(ids,YES)).description containsString:@"org.example"]);
         trackSelection(@[]);
         assert(!appStats.count && !cooldown(ids[0]));
-        puts("RH5 19-second replay blocked, independent restoration and 60/180/600 cooldown checks passed");
-        puts("RH5 separate band, data, combined events and session counter checks passed");
+        puts("RH6 19-second replay blocked, independent restoration and 60/180/600 cooldown checks passed");
+        puts("RH6 separate band, data, combined events and session counter checks passed");
+        // A 24-second separation only bounds detection. Exercise the service
+        // path, using simulated time, unchanged assertions and three slots.
+        memset(modes,0,sizeof(modes));
+        testClock=2000;
+        startedAt=testClock;
+        rows[0]=(SFEntry){42,75,13,0,3};
+        rows[1]=(SFEntry){43,30,14,0,0x41};
+        rows[2]=(SFEntry){44,0,15,0,1};
+        NSString *third=ids[2];
+        NSDictionary *on=SFPanelConfig(ids,YES),*off=SFPanelConfig(ids,NO);
+        trackSelection(ids);
+        beginCycle(); enterMode(on,on); reconcile(ids); protect(ids);
+        assert(confirmed==1 && rows[2].band==40);
+        testClock+=12;
+        beginCycle(); enterMode(on,on); reconcile(ids); protect(ids);
+        assert(confirmed==1 && !attempted);
+        testClock+=12;
+        rows[2].band=0;
+        NSDictionary *saved=@{@"savedAt":@(wallSecond().longLongValue-1)};
+        beginCycle(); enterMode(off,saved); reconcile(@[]); protect(@[]);
+        assert(!restoreAttempts && released==1 && !leases.count);
+        NSString *text=activityLine(third);
+        assert([text containsString:@"原档 0 · 目标 40"]);
+        assert([text containsString:@"读到关闭开关时首次发现变化"]);
+        assert([text containsString:@"12.0 秒仍匹配，24.0 秒发现变化"]);
+        assert([text containsString:@"关闭配置保存时间"] && [text containsString:@"服务读到关闭"]);
+        assert([text containsString:@"档位已变，未写回"]);
+        assert(modes[1].elapsed==24 && modes[1].cycles==2 && !modes[0].scans);
+        int before=edits;
+        testClock+=5;
+        NSDictionary *snap=snapshotPayload(off);
+        assert([snap[@"activity"] containsString:@"关闭 5 秒"] && modes[0].probes==1);
+        assert(edits==before && ![snap.description containsString:@"org.example"]);
+        assert([activityLine(third) containsString:@"冷却 55 秒"]);
+        assert([activityLine(third) containsString:@"复核 40"]);
+        puts("RH6 24s replay passed: 12s matched, first observed change on disable, no policy write");
+        testClock+=60;
+        beginCycle(); enterMode(on,on); reconcile(ids); protect(ids);
+        assert(confirmed==1 && rows[2].band==40);
+        for (int j=0;j<7;j++) {
+            testClock+=12;
+            beginCycle(); enterMode(on,on); reconcile(ids); protect(ids);
+        }
+        assert([appStats[third][@"trace"][@"samples"] count]==5);
+        rows[2].band=0;
+        beginCycle(); enterMode(on,on); reconcile(ids);
+        assert(released==1 && !restored && !offRead);
+        assert([activityLine(third) containsString:@"保护开启时首次发现变化"]);
+        testClock+=8;
+        beginCycle(); enterMode(off,off); reconcile(@[]);
+        assert([activityLine(third) containsString:@"服务读到关闭"]);
+        assert(![activityLine(third) containsString:@"关闭配置保存时间"]);
+        testClock+=181;
+        beginCycle(); enterMode(on,on); reconcile(ids); protect(ids);
+        assert(confirmed==1 && !offRead);
+        testClock+=12;
+        beginCycle(); enterMode(off,off); reconcile(@[]);
+        assert(restored==1 && restoreAttempts==1 && !released && rows[2].band==0);
+        assert([activityLine(third) containsString:@"恢复回读 0"]);
+        assert(![activityLine(third) containsString:@"首次发现变化"]);
+        assert(!liveTraces.count && [SFRead(journal,getuid())[@"format"] isEqual:@5]);
+        assert(![SFRead(journal,getuid())[@"events"].description containsString:@"org.example"]);
+        assert(![SFRead(journal,getuid()).description containsString:@"samples"]);
+        puts("RH6 before-close detection, per-mode counts, bounded traces and verified restore passed");
         unlink(journal.fileSystemRepresentation);
-        puts("RH5 three-app comparison: two routes to band 0 correctly distinguished");
+        puts("RH6 three-app comparison: two routes to band 0 correctly distinguished");
     }
 }

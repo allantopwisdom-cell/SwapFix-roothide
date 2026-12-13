@@ -95,13 +95,18 @@ static void reconcile(NSArray *chosen) {
         if (e.band!=SFBackground || e.data!=[r[@"data"] unsignedLongLongValue]) {
             BOOL bandChanged=e.band!=SFBackground;
             BOOL dataChanged=e.data!=[r[@"data"] unsignedLongLongValue];
+            observeBand(key,r,e.band,NO);
             finishRecord(key,bandChanged ? (dataChanged ? @"both" : @"band") : @"data");
             continue;
         }
+        observeBand(key,r,e.band,YES);
         if (!SFEligible(e,YES)) continue;
         if (![appID(pid) isEqual:r[@"bid"]]) { lastError=EAGAIN; continue; }
         if ([chosen containsObject:r[@"bid"]]) { confirmed++; continue; }
-        if (change(e,id0,YES)) finishRecord(key,@"restored");
+        if (change(e,id0,YES)) {
+            noteRestored(key);
+            finishRecord(key,@"restored");
+        }
     }
 }
 static void protect(NSArray *chosen) {
@@ -110,9 +115,14 @@ static void protect(NSArray *chosen) {
     for (NSDictionary *r in leases.allValues) [wanted removeObject:r[@"bid"]];
     if (!wanted.count) return;
     for (NSString *bid in wanted.allObjects)
-        if (cooldown(bid)) [wanted removeObject:bid];
+        if (cooldown(bid)) {
+            NSMutableDictionary *m=appStats[bid];
+            m[@"blocked"]=@([m[@"blocked"] unsignedLongLongValue]+1);
+            [wanted removeObject:bid];
+        }
     if (!wanted.count) { skippedScans++; return; }
     policyScans++;
+    modes[currentMode].scans++;
     SFEntry rows[65536/sizeof(SFEntry)];
     errno=0;
     int bytes=memctl(1,0,0,rows,sizeof(rows));
@@ -143,6 +153,7 @@ static void protect(NSArray *chosen) {
                 lastError=EIO;
                 return;
             }
+            startTrace(key,bid,e.band);
             countAction(bid,@"adjusted");
             confirmed++;
         } else {
@@ -174,7 +185,17 @@ static int retryInterval(int normal, int error, BOOL configChanged, unsigned *fa
     return MAX(normal,delay[*failures]);
 }
 static BOOL due(NSDictionary *prior, NSDictionary *now, double elapsed, BOOL enabled) {
-    return !prior || ![prior isEqual:now] || elapsed<0 || elapsed>=(enabled?60:120);
+    if (!prior || elapsed<0 || elapsed>=(enabled?60:120)) return YES;
+    if ([prior isEqual:now]) return NO;
+    // Do not write just to clear transient counters. The stored receipt
+    // remains explicitly dated. Events, errors, configuration and calls
+    // must still be visible without waiting for a heartbeat.
+    NSMutableDictionary *previous=[prior mutableCopy];
+    for (NSString *key in @[@"attempted",@"restoreAttempts",@"released",@"restored",@"uncertain"]) {
+        if ([now[key] unsignedLongLongValue]) return YES;
+        if (now[key]) previous[key]=now[key];
+    }
+    return ![previous isEqual:now];
 }
 #ifndef SF_HOST_TEST
 #include "DiagnosticRequest.h"
@@ -186,16 +207,17 @@ static void status(NSString *message, BOOL active, BOOL force) {
     static NSTimeInterval wall;
     NSTimeInterval uptime=NSProcessInfo.processInfo.systemUptime;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
-    NSDictionary *report=@{@"result":message,@"build":@"RH5",@"revision":revision ?: @"",
+    NSDictionary *report=@{@"result":message,@"build":@"RH6",@"revision":revision ?: @"",
         @"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),
         @"pending":@(leases.count-(NSUInteger)confirmed),@"error":@(lastError),
         @"restoreAttempts":@(restoreAttempts),@"restored":@(restored),@"released":@(released),
         @"uncertain":@(uncertain),@"events":eventLines(),@"active":active ? @YES : @NO};
-    if (!force && !attempted && !restoreAttempts && !due(previous,report,uptime-saved,active) && fabs((now-wall)-(uptime-saved))<5) return;
+    if (!force && !attempted && !restoreAttempts && !released && !restored && !uncertain && !due(previous,report,uptime-saved,active) && fabs((now-wall)-(uptime-saved))<5) return;
     NSMutableDictionary *payload=[report mutableCopy];
     payload[@"ts"]=@((long long)now);
     if (!SFWrite(SFStatusPath,payload,0644)) { fprintf(stderr,"status write failed\n"); return; }
     receiptWrites++;
+    modes[currentMode].writes++;
     previous=report; saved=uptime; wall=now;
 }
 int main(int argc, char **argv) {
@@ -203,17 +225,17 @@ int main(int argc, char **argv) {
         if (argc==2 && !strcmp(argv[1],"--diagnose")) return requestSnapshot();
         if (argc==2 && !strcmp(argv[1],"--status")) {
             NSDictionary *r=SFRead(SFStatusPath,0);
-            printf("RH5 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            printf("RH6 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
             if (!r) { puts("暂无服务回执"); return 1; }
-            if (![r[@"build"] isEqual:@"RH5"]) {
-                puts("非 RH5 回执，请检查服务是否已更新"); return 1;
+            if (![r[@"build"] isEqual:@"RH6"]) {
+                puts("非 RH6 回执，请检查服务是否已更新"); return 1;
             }
             if (!SFFresh(r)) { puts("回执过期，服务状态未知"); return 1; }
             printf("result=%s\nselected=%d confirmed=%d pending=%d error=%d age=%llds\n",
                 [r[@"result"] UTF8String] ?: "unknown",[r[@"selected"] intValue],
                 [r[@"confirmed"] intValue],[r[@"pending"] intValue],[r[@"error"] intValue],
                 (long long)time(NULL)-[r[@"ts"] longLongValue]);
-            printf("attempted=%u (本轮新调整调用次数)\n",[r[@"attempted"] unsignedIntValue]);
+            printf("以下为该回执周期的计数\nattempted=%u\n",[r[@"attempted"] unsignedIntValue]);
             printf("restoreAttempts=%u restored=%u\nreleased=%u uncertain=%u\n",
                 [r[@"restoreAttempts"] unsignedIntValue],[r[@"restored"] unsignedIntValue],
                 [r[@"released"] unsignedIntValue],[r[@"uncertain"] unsignedIntValue]);
@@ -250,6 +272,7 @@ int main(int argc, char **argv) {
                 selectedCount=[p[@"protect_bids"] count];
                 BOOL enabled=[p[@"enabled"] boolValue];
                 NSArray *chosen=enabled ? p[@"protect_bids"] : @[];
+                enterMode(p,raw);
                 trackSelection(p[@"protect_bids"] ?: @[]);
                 reconcile(chosen);
                 protect(chosen);
@@ -273,6 +296,7 @@ int main(int argc, char **argv) {
         if (probe>=0) notify_cancel(probeToken);
         if (fd>=0) notify_cancel(token);
         beginCycle();
+        reviewContext=@"服务停止复核";
         reconcile(@[]);
         status(@"服务已停止",NO,YES);
     }

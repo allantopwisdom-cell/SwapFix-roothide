@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <time.h>
 #include <unistd.h>
 #include "Policy.h"
 #ifndef SF_HOST_TEST
@@ -12,7 +13,7 @@
 #define SFConfigPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.plist")
 #define SFBackupPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.backup.plist")
 #define SFUndoPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.previous.plist")
-#define SFProbeEvent "com.swapfix.rh071.snapshot.v5"
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v6"
 #define SFProbeFile jbroot(@"/var/lib/swapfix071/snapshot.plist")
 #define SFStatusPath jbroot(@"/var/lib/swapfix071/status.plist")
 #define SFJournalPath jbroot(@"/var/lib/swapfix071/leases.plist")
@@ -114,6 +115,7 @@ static inline BOOL SFSaveSelection(NSString *path, uid_t owner, NSArray *ids, BO
     if (geteuid()!=owner) return SFWriteError(reason,@"设置进程的用户身份与配置属主不一致",0);
     NSMutableDictionary *stored=[d mutableCopy];
     stored[@"revision"]=NSUUID.UUID.UUIDString;
+    stored[@"savedAt"]=@((long long)time(NULL));
     if (!SFWriteChecked(path,stored,0600,reason)) return NO;
     if (![SFRead(path,owner) isEqual:stored])
         return SFWriteError(reason,@"文件已写入，但回读校验未通过，请重新打开设置确认",0);
@@ -135,7 +137,7 @@ static inline NSString *SFRevision(NSDictionary *raw) {
     return [[NSUUID alloc] initWithUUIDString:r].UUIDString ?: @"";
 }
 static inline BOOL SFFresh(NSDictionary *report) {
-    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH5"] ||
+    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH6"] ||
         ![report[@"result"] isKindOfClass:NSString.class]) return NO;
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[report[@"ts"] doubleValue];
     return age>=0 && age<=180;

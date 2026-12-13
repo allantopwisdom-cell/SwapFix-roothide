@@ -9,6 +9,7 @@ static NSTimeInterval tick(void) { return testClock; }
 #else
 static NSTimeInterval tick(void) { return NSProcessInfo.processInfo.systemUptime; }
 #endif
+#include "Timeline.h"
 static void trackSelection(NSArray *ids) {
     if (!appStats) appStats=[NSMutableDictionary dictionary];
     for (NSString *key in appStats.allKeys)
@@ -65,10 +66,13 @@ static NSString *activityLine(NSString *bid) {
         NSNumber *ts=m[keys[i]];
         if (ts) [s appendFormat:@"\n上次%@ %@",labels[i],SFTimeLabel(ts)];
     }
+    [s appendFormat:@"\n冷却排除 %@ 次",m[@"blocked"] ?: @0];
+    if (m[@"lastOutcome"]) [s appendFormat:@"\n上次处理 · %@",m[@"lastOutcome"]];
+    if (m[@"trace"]) [s appendFormat:@"\n%@",traceText(m[@"trace"])];
     return s;
 }
 static NSString *activityTotals(void) {
     return [NSString stringWithFormat:
-        @"本次服务运行 %.0f 秒 · 策略周期 %llu\n策略扫描 %llu · 冷却跳过 %llu\n诊断扫描 %llu · 状态写入 %llu",
-        MAX(0.,tick()-startedAt),policyCycles,policyScans,skippedScans,probeScans,receiptWrites];
+        @"本次服务运行 %.0f 秒 · 策略周期 %llu\n策略扫描 %llu · 冷却跳过 %llu\n诊断扫描 %llu · 状态写入 %llu\n%@\n%@",
+        MAX(0.,tick()-startedAt),policyCycles,policyScans,skippedScans,probeScans,receiptWrites,modeText(1),modeText(0)];
 }

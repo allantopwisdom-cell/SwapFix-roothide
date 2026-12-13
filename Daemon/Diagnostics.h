@@ -15,6 +15,7 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
     NSArray *ids=valid[@"protect_bids"];
     if (!ids.count) return @"未选择 App";
     probeScans++;
+    modes[currentMode].probes++;
     SFEntry rows[65536/sizeof(SFEntry)];
     errno=0;
     int bytes=memctl(1,0,0,rows,sizeof(rows));
@@ -53,7 +54,7 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
         }
     }
     NSMutableArray *lines=[NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"RH5 只读采样 · 保护%@ · 已选 %lu",
+        [NSString stringWithFormat:@"RH6 只读采样 · 保护%@ · 已选 %lu",
             [valid[@"enabled"] boolValue]?@"开启":@"关闭",(unsigned long)ids.count]];
     NSUInteger index=0;
     for (NSString *bid in ids) {
@@ -75,5 +76,5 @@ static NSDictionary *snapshotPayload(NSDictionary *raw) {
     NSMutableArray *items=[NSMutableArray array];
     NSString *text=SFDescribe(raw,items);
     return @{@"text":text,@"activity":activityTotals(),@"items":items,@"revision":SFRevision(raw),
-             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH5"};
+             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH6"};
 }

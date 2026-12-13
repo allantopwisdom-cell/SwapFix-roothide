@@ -15,7 +15,7 @@
 @implementation SwapFixController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"SwapFix RH5";
+    self.title=@"SwapFix RH6";
     SFPanel *panel=[[SFPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
     [self addChildViewController:panel];
     panel.view.frame=self.view.bounds;
@@ -27,7 +27,7 @@
 static NSString *serviceText(void) {
     NSDictionary *s=SFRead(SFStatusPath,0);
     if (![s[@"ts"] isKindOfClass:NSNumber.class] || ![s[@"result"] isKindOfClass:NSString.class]) return @"暂无服务回执，请检查安装结果";
-    if (![s[@"build"] isEqual:@"RH5"]) return @"等待 RH5 服务回执";
+    if (![s[@"build"] isEqual:@"RH6"]) return @"等待 RH6 服务回执";
     if (![s[@"revision"] isEqual:SFRevision(SFRead(SFConfigPath,501))] && ![s[@"error"] intValue])
         return @"名单或开关已更新，等待服务读取";
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[s[@"ts"] doubleValue];
@@ -70,13 +70,13 @@ static NSString *serviceText(void) {
     return 3;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
-    return @[@"系统实测",@"后台保护测试",@"逐项检查与运行统计",@"名单备份与恢复"][section];
+    return @[@"系统实测",@"后台保护测试",@"逐项检查与档位时间线",@"名单备份与恢复"][section];
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     return @[@"恢复记录使用调整当时的名单序号。Swap 分配量随负载变化，本版不扩容或强制换出。",
              @"仅尝试调整已选且挂起的空闲主程序。系统仍可终止它们。",
-             @"点击读取后显示本次服务统计。移出名单会清除该项统计。外部变化后暂停新调整 60、180 或 600 秒。恢复不受冷却限制。",
-             @"更改名单前自动保留上一份。手动备份独立保存。恢复名单会关闭保护，不会自动开启。\nSwapFix 0.7.1 RH5 · 原作 Gavin小明 · 免费，禁止收费"][section];
+             @"点击读取后显示最近 5 次档位记录。采样间隔内的变化时间未知。冷却排除按 App 计数。服务重启或移出名单会清除对应统计。",
+             @"更改名单前自动保留上一份。手动备份独立保存。恢复名单会关闭保护，不会自动开启。\nSwapFix 0.7.1 RH6 · 原作 Gavin小明 · 免费，禁止收费"][section];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
@@ -94,7 +94,7 @@ static NSString *serviceText(void) {
         if (r==2) cell.detailTextLabel.text=SFTarget()?serviceText():@"仅支持 iPhone15,3 · 20F66";
         if (r==3) {
             NSDictionary *s=SFRead(SFStatusPath,0);
-            cell.detailTextLabel.text=SFFresh(s)?SFEventText(s,3):@"等待 RH5 回执";
+            cell.detailTextLabel.text=SFFresh(s)?SFEventText(s,3):@"等待 RH6 回执";
         }
     } else if (index.section==1) {
         if (!r) {
@@ -159,7 +159,7 @@ static NSString *serviceText(void) {
         else for (int i=0;i<25;i++) {
             usleep(200000);
             NSDictionary *r=SFRead(SFProbeFile,0);
-            if (![r[@"build"] isEqual:@"RH5"] || !r[@"generation"] || [old isEqual:r[@"generation"]]) continue;
+            if (![r[@"build"] isEqual:@"RH6"] || !r[@"generation"] || [old isEqual:r[@"generation"]]) continue;
             NSDictionary *now=SFRead(SFConfigPath,501);
             if (![revision isEqual:r[@"revision"]] || ![revision isEqual:SFRevision(now)] ||
                 ![SFConfig(now)[@"protect_bids"] isEqual:ids]) {

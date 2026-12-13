@@ -60,6 +60,7 @@ static BOOL loadCheckpoint(NSDictionary *root) {
         if (!root[@"format"] && r[@"phase"]) return NO;
     leases=[d mutableCopy];
     history=[events copy];
+    liveTraces=nil;
     return YES;
 }
 static BOOL commitState(NSDictionary *d, NSArray *events) {
@@ -79,6 +80,7 @@ static void finishRecord(NSString *key, NSString *code) {
     [events insertObject:@{@"code":code,@"slot":slot,@"ts":@((long long)time(NULL))} atIndex:0];
     if (events.count>6) [events removeLastObject];
     if (commitState(d,events)) {
+        finishTrace(key,r[@"bid"],eventText(code));
         countAction(r[@"bid"],code);
         if ([code isEqual:@"restored"]) restored++;
         else if ([code isEqual:@"unknown"] || [code isEqual:@"unverified"]) uncertain++;

@@ -5,7 +5,7 @@ static inline NSDictionary *SFSettings(void) {
     return SFConfig(SFRead(SFConfigPath,501)) ?: @{@"enabled":@NO,@"protect_bids":@[]};
 }
 static inline void SFAlert(UIViewController *vc, NSString *message) {
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"SwapFix RH5" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"SwapFix RH6" message:message preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [vc presentViewController:a animated:YES completion:nil];
 }
