@@ -10,7 +10,7 @@
 @implementation SwapFixController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"SwapFix RH";
+    self.title=@"SwapFix RH2";
     SFPanel *panel=[[SFPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
     [self addChildViewController:panel];
     panel.view.frame=self.view.bounds;
@@ -24,8 +24,8 @@ static NSString *serviceText(void) {
     if (![s[@"ts"] isKindOfClass:NSNumber.class] || ![s[@"result"] isKindOfClass:NSString.class]) return @"暂无服务回执，请检查安装结果";
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[s[@"ts"] doubleValue];
     if (age<0 || age>90) return @"回执已过期，服务状态未知";
-    return [NSString stringWithFormat:@"%@\n已确认 %@ 个 · 待复核 %@ 个 · %.0f 秒前%@",
-        s[@"result"],s[@"confirmed"],s[@"pending"],age,
+    return [NSString stringWithFormat:@"%@\n已读取 %@ 个 · 已确认 %@ 个 · 待复核 %@ 个\n%.0f 秒前%@",
+        s[@"result"],s[@"selected"] ?: @"—",s[@"confirmed"],s[@"pending"],age,
         [s[@"error"] intValue] ? [NSString stringWithFormat:@"\n系统返回错误 %@",s[@"error"]] : @""];
 }
 @implementation SFPanel
@@ -56,7 +56,7 @@ static NSString *serviceText(void) {
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     return @[@"已分配量会随负载变化。本版不扩容、不禁止回收、不强制整 App 换出。",
              @"只尝试提高已选且挂起的空闲 App 的优先级。系统仍可终止它们。与其他内存调度插件同时使用可能发生冲突。",
-             @"本地备份只包含选择列表。恢复会先关闭保护。\nSwapFix 0.7.1 RH · 原作 Gavin小明 · 免费，禁止收费"][section];
+             @"本地备份只包含选择列表。恢复会先关闭保护。\nSwapFix 0.7.1 RH2 · 原作 Gavin小明 · 免费，禁止收费"][section];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
@@ -110,8 +110,9 @@ static NSString *serviceText(void) {
         if (restore) {
             if (SFSave(self,d[@"protect_bids"],NO)) [self.tableView reloadData];
         } else {
-            BOOL ok=SFWrite(SFBackupPath,@{@"enabled":@NO,@"protect_bids":d[@"protect_bids"]},0600);
-            SFAlert(self,ok?@"已保存本地备份。":@"写入备份失败。");
+            NSString *reason=nil;
+            BOOL ok=SFSaveSelection(SFBackupPath,501,d[@"protect_bids"],NO,&reason);
+            SFAlert(self,ok ? @"已保存并回读本地备份。" : reason);
         }
     }]];
     [self presentViewController:a animated:YES completion:nil];

@@ -4,6 +4,7 @@
 #include <sys/utsname.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <unistd.h>
 #include "Policy.h"
 #ifndef SF_HOST_TEST
@@ -38,6 +39,14 @@ static inline NSDictionary *SFConfig(id raw) {
     return @{@"protect_bids":ids,@"enabled":enabled};
 }
 
+// Build the same wire format for panel changes, backup and restore. Objective-C
+// boxes a C logical expression as an int, which fails the CFBoolean check above.
+static inline NSDictionary *SFPanelConfig(NSArray *ids, BOOL enabled) {
+    if (![ids isKindOfClass:NSArray.class]) return nil;
+    NSNumber *flag=(enabled && ids.count>0) ? @YES : @NO;
+    return SFConfig(@{@"protect_bids":[ids copy],@"enabled":flag});
+}
+
 // Bound the input before parsing a file that can be changed by mobile.
 static inline NSDictionary *SFRead(NSString *path, uid_t owner) {
     if (!path.length) return nil;
@@ -53,18 +62,50 @@ static inline NSDictionary *SFRead(NSString *path, uid_t owner) {
     id obj=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
     return [obj isKindOfClass:NSDictionary.class] ? obj : nil;
 }
-static inline BOOL SFWrite(NSString *path, NSDictionary *value, mode_t mode) {
-    if (!path.length || !value) return NO;
+static inline BOOL SFWriteError(NSString **reason, NSString *stage, int code) {
+    if (reason) *reason=code ? [NSString stringWithFormat:@"%@（errno %d，%s）",stage,code,strerror(code)] : stage;
+    return NO;
+}
+static inline BOOL SFWriteChecked(NSString *path, NSDictionary *value, mode_t mode, NSString **reason) {
+    if (reason) *reason=nil;
+    if (!path.length || !value) return SFWriteError(reason,@"配置路径或内容为空",0);
     NSData *data=[NSPropertyListSerialization dataWithPropertyList:value format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-    if (!data.length || data.length>16384) return NO;
+    if (!data.length || data.length>16384) return SFWriteError(reason,@"配置编码失败或超出大小限制",0);
     NSString *tmp=[path stringByAppendingPathExtension:NSUUID.UUID.UUIDString];
     int fd=open(tmp.fileSystemRepresentation,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);
-    if (fd<0) return NO;
-    BOOL ok=write(fd,data.bytes,data.length)==(ssize_t)data.length && !fchmod(fd,mode) && !fsync(fd);
-    if (close(fd) || !ok || rename(tmp.fileSystemRepresentation,path.fileSystemRepresentation)) {
-        unlink(tmp.fileSystemRepresentation);
-        return NO;
+    if (fd<0) return SFWriteError(reason,@"创建临时文件失败",errno);
+    int err=0;
+    NSString *stage=@"写入文件失败";
+    size_t off=0;
+    while (off<data.length) {
+        ssize_t n=write(fd,(const uint8_t *)data.bytes+off,data.length-off);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) { err=n<0 ? errno : EIO; break; }
+        off+=(size_t)n;
     }
+    // A mobile preference file is created private. Never widen its permissions.
+    if (!err && mode!=0600 && fchmod(fd,mode)) { err=errno; stage=@"设置文件权限失败"; }
+    if (!err && fsync(fd)) { err=errno; stage=@"同步文件失败"; }
+    if (close(fd) && !err) { err=errno; stage=@"关闭文件失败"; }
+    if (!err && rename(tmp.fileSystemRepresentation,path.fileSystemRepresentation)) {
+        err=errno; stage=@"替换配置失败";
+    }
+    if (err) {
+        unlink(tmp.fileSystemRepresentation);
+        return SFWriteError(reason,stage,err);
+    }
+    return YES;
+}
+static inline BOOL SFWrite(NSString *path, NSDictionary *value, mode_t mode) {
+    return SFWriteChecked(path,value,mode,NULL);
+}
+static inline BOOL SFSaveSelection(NSString *path, uid_t owner, NSArray *ids, BOOL enabled, NSString **reason) {
+    NSDictionary *d=SFPanelConfig(ids,enabled);
+    if (!d) return SFWriteError(reason,@"选择列表校验失败，请检查 App 数量或标识",0);
+    if (geteuid()!=owner) return SFWriteError(reason,@"设置进程的用户身份与配置属主不一致",0);
+    if (!SFWriteChecked(path,d,0600,reason)) return NO;
+    if (![SFConfig(SFRead(path,owner)) isEqual:d])
+        return SFWriteError(reason,@"文件已写入，但回读校验未通过，请重新打开设置确认",0);
     return YES;
 }
 static inline NSString *SFSwapText(void) {

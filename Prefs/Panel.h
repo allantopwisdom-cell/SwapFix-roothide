@@ -10,9 +10,13 @@ static inline void SFAlert(UIViewController *vc, NSString *message) {
     [vc presentViewController:a animated:YES completion:nil];
 }
 static inline BOOL SFSave(UIViewController *vc, NSArray *bids, BOOL enabled) {
-    NSDictionary *d=SFConfig(@{@"protect_bids":bids,@"enabled":@(enabled && bids.count>0)});
-    if (!SFTarget() || !d || !SFWrite(SFConfigPath,d,0600)) {
-        SFAlert(vc,@"保存失败。请核对机型、系统版本及偏好目录权限。");
+    if (!SFTarget()) {
+        SFAlert(vc,@"机型或系统版本不匹配。仅支持 iPhone15,3 · 20F66。");
+        return NO;
+    }
+    NSString *reason=nil;
+    if (!SFSaveSelection(SFConfigPath,501,bids,enabled,&reason)) {
+        SFAlert(vc,[@"保存失败。 " stringByAppendingString:reason ?: @"未知原因"]);
         return NO;
     }
     notify_post("com.swapfix.rh071.changed");

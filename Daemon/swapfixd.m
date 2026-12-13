@@ -126,16 +126,22 @@ static BOOL validJournal(NSDictionary *d) {
     return YES;
 }
 #ifndef SF_HOST_TEST
+static NSUInteger selectedCount;
 static void status(NSString *message) {
     NSDictionary *report=@{@"ts":@((long long)time(NULL)),@"result":message,
-        @"confirmed":@(confirmed),@"pending":@(leases.count-confirmed),@"error":@(lastError)};
+        @"selected":@(selectedCount),@"confirmed":@(confirmed),@"pending":@(leases.count-confirmed),@"error":@(lastError)};
     if (!SFWrite(SFStatusPath,report,0644)) fprintf(stderr,"status write failed\n");
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc==2 && !strcmp(argv[1],"--status")) {
-            printf("target=%s %s\n%s\n", SFTarget()?"match":"mismatch",SFSwapText().UTF8String,
-                (SFRead(SFStatusPath,0).description ?: @"no service report").UTF8String);
+            NSDictionary *r=SFRead(SFStatusPath,0);
+            printf("RH2 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            if (!r) { puts("暂无服务回执"); return 1; }
+            printf("result=%s\nselected=%d confirmed=%d pending=%d error=%d age=%llds\n",
+                [r[@"result"] UTF8String] ?: "unknown",[r[@"selected"] intValue],
+                [r[@"confirmed"] intValue],[r[@"pending"] intValue],[r[@"error"] intValue],
+                (long long)time(NULL)-[r[@"ts"] longLongValue]);
             return 0;
         }
         if (argc!=1 || !SFTarget() || geteuid()!=0) return 0;
@@ -156,11 +162,15 @@ int main(int argc, char **argv) {
             @autoreleasepool {
                 lastError=confirmed=0;
                 NSDictionary *p=SFConfig(SFRead(SFConfigPath,501));
+                selectedCount=[p[@"protect_bids"] count];
                 BOOL enabled=[p[@"enabled"] boolValue];
                 NSArray *chosen=enabled ? p[@"protect_bids"] : @[];
                 reconcile(chosen);
                 protect(chosen);
-                status(!p ? @"无有效配置，保护关闭" : !enabled ? @"保护关闭" :
+                struct stat configStat;
+                BOOL absent=!p && lstat([SFConfigPath fileSystemRepresentation],&configStat)<0 && errno==ENOENT;
+                status(!p ? (absent ? @"尚未保存选择，保护关闭" : @"配置读取或校验失败，保护关闭") :
+                    !enabled ? @"配置已读取，保护关闭" :
                     (confirmed ? @"已回读后台优先级" : @"等待符合条件的 App"));
                 if (stopping) break;
                 int seconds=(chosen.count || leases.count || fd<0) ? 12 : 60;

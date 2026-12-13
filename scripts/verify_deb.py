@@ -102,6 +102,7 @@ def main():
         if ': ' in line:
             k, v = line.split(': ', 1)
             fields[k] = v.strip()
+    assert fields.get('Version')=='0.7.1~rh2'
     assert fields.get('Package') == 'com.swapfix.rh071', fields.get('Package')
     assert fields.get('Architecture') == 'iphoneos-arm64e', fields.get('Architecture')
     assert 'preferenceloader' in fields.get('Depends', ''), fields.get('Depends')
@@ -139,6 +140,7 @@ def main():
     entry=plistlib.loads(data_norm['Library/PreferenceLoader/Preferences/SwapFix.plist'])['entry']
     launch=plistlib.loads(data_norm['Library/LaunchDaemons/com.swapfix.rh071d.plist'])
     assert launch['ProgramArguments']==['/usr/local/bin/swapfixd'] and launch['Label']=='com.swapfix.rh071d'
+    assert info['CFBundleVersion']=='70102'
     assert entry['detail']==info['NSPrincipalClass']=='SwapFixController'
     assert entry['bundle']==info['CFBundleExecutable']=='SwapFix' and base+entry['icon'] in names
     assert b'SwapFixController' in bundle and b'SwapFixAppPicker' in bundle

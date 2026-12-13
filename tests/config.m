@@ -18,6 +18,38 @@ int main(void) {
         assert(!SFRead(file,getuid()));
         unlink(file.fileSystemRepresentation);
         assert(!SFRead(file,getuid()));
+        // RH1 boxed a C expression instead of a Boolean. Exercise the exact old code.
+        NSArray *ids=d[@"protect_bids"];
+        for (NSNumber *v in @[@NO,@YES]) {
+            BOOL enabled=v.boolValue;
+            NSDictionary *old=@{@"protect_bids":ids,@"enabled":@(enabled && ids.count>0)};
+            assert(SFConfig(old)==nil);
+            NSDictionary *newConfig=SFPanelConfig(ids,enabled);
+            assert(newConfig && [newConfig[@"enabled"] boolValue]==enabled);
+        }
+        puts("RH1 rejection reproduced for both switch states");
+        NSString *reason=nil;
+        uid_t owner=geteuid();
+        NSString *backup=[file stringByAppendingString:@".backup"];
+        assert(SFSaveSelection(file,owner,ids,NO,&reason) && !reason);
+        NSDictionary *single=SFConfig(SFRead(file,owner));
+        assert(single && [single[@"protect_bids"] isEqual:ids] && ![single[@"enabled"] boolValue]);
+        assert(SFSaveSelection(file,owner,ids,YES,&reason));
+        assert([SFConfig(SFRead(file,owner)) isEqual:d]);
+        assert(SFSaveSelection(backup,owner,ids,NO,&reason));
+        assert(SFSaveSelection(file,owner,@[],YES,&reason));
+        NSDictionary *empty=SFConfig(SFRead(file,owner));
+        assert(empty && ![empty[@"enabled"] boolValue] && ![empty[@"protect_bids"] count]);
+        assert(SFSaveSelection(file,owner,SFConfig(SFRead(backup,owner))[@"protect_bids"],NO,&reason));
+        assert([SFConfig(SFRead(file,owner)) isEqual:single]);
+        assert(!SFSaveSelection(file,owner,@[@"com.apple.mobilesafari"],YES,&reason) && reason.length);
+        assert(!SFSaveSelection(file,owner+1,ids,YES,&reason) && reason.length);
+        assert([SFConfig(SFRead(file,owner)) isEqual:single]);
+        assert(!SFSaveSelection([file stringByAppendingPathComponent:@"bad"],owner,ids,NO,&reason));
+        assert([reason containsString:@"errno"]);
+        unlink(file.fileSystemRepresentation);
+        unlink(backup.fileSystemRepresentation);
+        puts("RH2 selection, toggle, clear, backup, restore and error cases passed");
         puts("configuration tests passed");
     }
 }
