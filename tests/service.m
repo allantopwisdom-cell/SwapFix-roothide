@@ -54,15 +54,17 @@ int main(void) {
         readDeny=NO;
         identity=0;
         assert([SFSnapshot(on) containsString:@"无法核验"]);
+        assert([snapshotPayload(on)[@"overview"] containsString:@"未核验 1"]);
         identity=99;
         row.state=0; assert([SFSnapshot(on) containsString:@"未挂起"]);
         row.state=3; assert([SFSnapshot(on) containsString:@"已冻结"]);
+        assert([snapshotPayload(on)[@"overview"] containsString:@"其中冻结 1"]);
         row.state=65; assert([SFSnapshot(on) containsString:@"断言"]);
         row.state=9; assert([SFSnapshot(on) containsString:@"其他状态"]);
         row.state=1; row.band=30; assert([SFSnapshot(on) containsString:@"不在空闲档"]);
         row.band=0;
         assert(!writes && !attempted && !leases.count && !lastError && !confirmed);
-        puts("RH8 read-only diagnostic cases passed, zero policy calls");
+        puts("RH9 read-only diagnostic cases passed, zero policy calls");
         protect(@[]); protect(@[@"org.example.other"]);
         assert(!writes && !leases.count);
         protect(selected);
@@ -159,7 +161,7 @@ int main(void) {
         assert(due(cleared,published,1,YES));
         assert(due(published,(@{@"confirmed":@1,@"attempted":@0,@"error":@1}),1,YES));
         assert(due(published,(@{@"confirmed":@0,@"attempted":@0,@"error":@0}),1,YES));
-        puts("RH8 transient receipt merge, heartbeat, action and error checks passed");
+        puts("RH9 transient receipt merge, heartbeat, action and error checks passed");
         unsigned failures=0;
         assert(retryInterval(12,EPERM,YES,&failures)==12);
         assert(retryInterval(12,EPERM,NO,&failures)==24);
@@ -167,8 +169,8 @@ int main(void) {
         assert(retryInterval(12,EPERM,NO,&failures)==60);
         assert(retryInterval(12,EPERM,NO,&failures)==60);
         assert(retryInterval(12,0,NO,&failures)==12 && !failures);
-        puts("RH8 bounded retry checks passed");
-        puts("RH8 checkpoint, restoration, external change, crash, legacy, reboot, bounded history and idle checks passed");
+        puts("RH9 bounded retry checks passed");
+        puts("RH9 checkpoint, restoration, external change, crash, legacy, reboot, bounded history and idle checks passed");
         unlink(journal.fileSystemRepresentation);
         puts("service simulation passed");
     }

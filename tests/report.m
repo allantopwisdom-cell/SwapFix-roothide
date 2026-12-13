@@ -6,7 +6,7 @@ int main(void) {
     @autoreleasepool {
         NSString *secret=@"org.private.sample";
         NSDictionary *config=SFPanelConfig(@[secret],YES);
-        NSDictionary *s=@{@"build":@"RH8",@"ts":@(time(NULL)),@"phase":@"ready",@"active":@YES,
+        NSDictionary *s=@{@"build":@"RH9",@"ts":@(time(NULL)),@"phase":@"ready",@"active":@YES,
             @"selected":@1,@"confirmed":@1,@"pending":@0,@"attempted":@0,@"restoreAttempts":@0,
             @"error":@0,@"restored":@0,@"released":@0,@"uncertain":@0,@"revision":@"",
             @"result":secret,@"events":@[secret]};
@@ -50,6 +50,6 @@ int main(void) {
         assert(!symlink(undo.fileSystemRepresentation,file.fileSystemRepresentation));
         assert(!SFUpdateList(file,undo,geteuid(),@[secret],NO,&why));
         unlink(file.fileSystemRepresentation);
-        puts("RH8 checklist, report privacy, stale and inconsistent receipts, damaged file preservation passed");
+        puts("RH9 checklist, report privacy, stale and inconsistent receipts, damaged file preservation passed");
     }
 }

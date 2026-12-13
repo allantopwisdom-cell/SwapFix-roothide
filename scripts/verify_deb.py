@@ -102,7 +102,7 @@ def main():
         if ': ' in line:
             k, v = line.split(': ', 1)
             fields[k] = v.strip()
-    assert fields.get('Version')=='0.7.1~rh8'
+    assert fields.get('Version')=='0.7.1~rh9'
     assert fields.get('Package') == 'com.swapfix.rh071', fields.get('Package')
     assert fields.get('Architecture') == 'iphoneos-arm64e', fields.get('Architecture')
     assert 'preferenceloader' in fields.get('Depends', ''), fields.get('Depends')
@@ -131,7 +131,10 @@ def main():
     bundle = data_norm.get('Library/PreferenceBundles/SwapFix.bundle/SwapFix')
     assert bundle is not None, 'missing binary payload: prefs bundle'
     assert (0x100000C, 2) in macho_slices(bundle), 'bundle must contain arm64e slice'
-    assert b"--diagnose" in daemon and b"com.swapfix.rh071.snapshot.v8" in daemon
+    assert b"--diagnose" in daemon and b"com.swapfix.rh071.snapshot.v9" in daemon
+    assert b"--fusion" in daemon and b"SFFusionPanel" in bundle
+    for key in (b"swapHistory", b"peakUsedBytes", b"forceAppSwap", b"changeCapacity", b"disableReclaim"):
+        assert key in daemon and key in bundle, key
     assert b"--report" in daemon and b"--selftest" in daemon and b"--check" in daemon
     for token in (b"com.gavin.swapfix.plist", b"protect_bids", b"swap_gb", b"swap_all_apps", b"dry_run", b"swap_ripe_age", b"freeze_private_shared_pages_ratio", b"basicChecksPassed"):
         assert token in bundle and token in daemon,token
@@ -147,7 +150,7 @@ def main():
     entry=plistlib.loads(data_norm['Library/PreferenceLoader/Preferences/SwapFix.plist'])['entry']
     launch=plistlib.loads(data_norm['Library/LaunchDaemons/com.swapfix.rh071d.plist'])
     assert launch['ProgramArguments']==['/usr/local/bin/swapfixd'] and launch['Label']=='com.swapfix.rh071d'
-    assert info['CFBundleVersion']=='70108'
+    assert info['CFBundleVersion']=='70109'
     assert entry['detail']==info['NSPrincipalClass']=='SwapFixController'
     assert entry['bundle']==info['CFBundleExecutable']=='SwapFix' and base+entry['icon'] in names
     assert b'SwapFixController' in bundle and b'SwapFixAppPicker' in bundle

@@ -9,7 +9,7 @@ static NSString *SFReason(SFEntry e, BOOL tracked) {
     if (e.band!=SFIdle) return @"当前不在空闲档";
     return SFEligible(e,NO) ? @"本次采样符合初筛条件" : @"不符合初筛条件";
 }
-static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
+static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details, NSString **overview) {
     NSDictionary *valid=SFConfig(config);
     if (!valid) return @"未读到有效配置";
     NSArray *ids=valid[@"protect_bids"];
@@ -23,6 +23,7 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
     if (!bytes || bytes>(int)sizeof(rows) || bytes%sizeof(SFEntry))
         return @"进程状态列表为空或格式不符";
     NSMutableDictionary *results=[NSMutableDictionary dictionary];
+    NSMutableDictionary *verified=[NSMutableDictionary dictionary];
     pathMiss=infoMiss=0;
     for (size_t i=0;i<(size_t)bytes/sizeof(SFEntry);i++) {
         @autoreleasepool {
@@ -30,7 +31,7 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
             if (e.pid<=1) continue;
             NSString *bid=appID(e.pid);
             if (!bid || ![ids containsObject:bid]) continue;
-            if (results[bid]) { results[bid]=@"匹配到多个主进程，结果不确定"; continue; }
+            if (results[bid]) { [verified removeObjectForKey:bid]; results[bid]=@"匹配到多个主进程，结果不确定"; continue; }
             uint64_t identity=uniqueID(e.pid);
             if (!identity) { results[bid]=@"无法核验进程身份"; continue; }
             SFEntry check={0};
@@ -43,6 +44,7 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
                 results[bid]=@"采样时进程或状态变化，请稍后复查";
                 continue;
             }
+            verified[bid]=@((e.state&2)!=0);
             NSDictionary *r=leases[@(e.pid).stringValue];
             BOOL tracked=owns(r) && [r[@"bid"] isEqual:bid] && identity==[r[@"id"] unsignedLongLongValue] &&
                 e.data==[r[@"data"] unsignedLongLongValue];
@@ -54,8 +56,14 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
         }
     }
     NSMutableArray *lines=[NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"RH8 只读采样 · 保护%@ · 已选 %lu",
+        [NSString stringWithFormat:@"RH9 只读采样 · 保护%@ · 已选 %lu",
             [valid[@"enabled"] boolValue]?@"开启":@"关闭",(unsigned long)ids.count]];
+    NSUInteger frozen=0;
+    for (NSNumber *v in verified.allValues) if (v.boolValue) frozen++;
+    NSString *summary=[NSString stringWithFormat:@"已核验 %lu / %lu · 其中冻结 %lu · 未核验 %lu",
+        (unsigned long)verified.count,(unsigned long)ids.count,(unsigned long)frozen,(unsigned long)(ids.count-verified.count)];
+    if (overview) *overview=summary;
+    [lines addObject:summary];
     NSUInteger index=0;
     for (NSString *bid in ids) {
         NSString *result=results[bid] ?: @"未匹配到主程序（可能未运行或无法识别）";
@@ -70,11 +78,13 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
 }
 
 #ifdef SF_HOST_TEST
-static NSString *SFSnapshot(NSDictionary *config) { return SFDescribe(config,nil); }
+static NSString *SFSnapshot(NSDictionary *config) { return SFDescribe(config,nil,NULL); }
 #endif
 static NSDictionary *snapshotPayload(NSDictionary *raw) {
     NSMutableArray *items=[NSMutableArray array];
-    NSString *text=SFDescribe(raw,items);
-    return @{@"text":text,@"activity":activityTotals(),@"items":items,@"revision":SFRevision(raw),
-             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH8"};
+    NSString *overview=nil;
+    NSString *text=SFDescribe(raw,items,&overview);
+    BOOL scanFailed=[SFConfig(raw)[@"protect_bids"] count]>0 && overview==nil;
+    return @{@"scanFailed":scanFailed ? @YES:@NO,@"text":text,@"overview":overview ?: @"",@"activity":activityTotals(),@"items":items,@"revision":SFRevision(raw),
+             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH9"};
 }

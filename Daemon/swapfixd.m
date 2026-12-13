@@ -203,11 +203,12 @@ static NSUInteger selectedCount;
 static NSString *revision;
 static void status(NSString *message, BOOL active, BOOL force, NSString *phase) {
     static NSDictionary *previous;
+    static NSArray *observations;
     static NSTimeInterval saved;
     static NSTimeInterval wall;
     NSTimeInterval uptime=NSProcessInfo.processInfo.systemUptime;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
-    NSDictionary *report=@{@"phase":phase,@"result":message,@"build":@"RH8",@"revision":revision ?: @"",
+    NSDictionary *report=@{@"phase":phase,@"result":message,@"build":@"RH9",@"revision":revision ?: @"",
         @"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),
         @"pending":@(leases.count-(NSUInteger)confirmed),@"error":@(lastError),
         @"restoreAttempts":@(restoreAttempts),@"restored":@(restored),@"released":@(released),
@@ -215,23 +216,40 @@ static void status(NSString *message, BOOL active, BOOL force, NSString *phase) 
     if (!force && !attempted && !restoreAttempts && !released && !restored && !uncertain && !due(previous,report,uptime-saved,active) && fabs((now-wall)-(uptime-saved))<5) return;
     NSMutableDictionary *payload=[report mutableCopy];
     payload[@"ts"]=@((long long)now);
+    NSArray *next=nil;
+    if ([phase isEqual:@"ready"]) {
+        next=SFAppendObservation(observations,SFSwapSample(),SFWhole(),
+            (unsigned long long)MAX(0.,uptime-startedAt),selectedCount,(NSUInteger)confirmed);
+        payload[@"observations"]=next;
+    }
     if (!SFWrite(SFStatusPath,payload,0644)) { fprintf(stderr,"status write failed\n"); return; }
+    observations=next;
     receiptWrites++;
     modes[currentMode].writes++;
     previous=report; saved=uptime; wall=now;
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc==2 && !strcmp(argv[1],"--fusion")) {
+            int check=SFInspect(YES);
+            NSDictionary *trend=SFTrends(SFRead(SFStatusPath,0));
+            puts(SFTrendText(trend).UTF8String);
+            for (NSDictionary *row in [trend[@"samples"] reverseObjectEnumerator])
+                printf("+%llus %s\n",[row[@"elapsedSec"] unsignedLongLongValue],SFObservationText(row).UTF8String);
+            puts("融合版仅观察容量、分配变化及整 App 换出，不改写这三项");
+            int live=requestSnapshot();
+            return check || live;
+        }
         if (argc==2 && !strcmp(argv[1],"--report")) return SFPrintReport();
         if (argc==2 && !strcmp(argv[1],"--check")) return SFInspect(NO);
         if (argc==2 && !strcmp(argv[1],"--selftest")) return SFInspect(YES);
         if (argc==2 && !strcmp(argv[1],"--diagnose")) return requestSnapshot();
         if (argc==2 && !strcmp(argv[1],"--status")) {
             NSDictionary *r=SFRead(SFStatusPath,0);
-            printf("RH8 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            printf("RH9 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
             if (!r) { puts("暂无服务回执"); return 1; }
-            if (![r[@"build"] isEqual:@"RH8"]) {
-                puts("非 RH8 回执，请检查服务是否已更新"); return 1;
+            if (![r[@"build"] isEqual:@"RH9"]) {
+                puts("非 RH9 回执，请检查服务是否已更新"); return 1;
             }
             if (!SFFresh(r)) { puts("回执过期，服务状态未知"); return 1; }
             if (!SFCountsValid(r)) { puts("回执计数无效"); return 1; }
@@ -249,7 +267,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (argc!=1) {
-            fprintf(stderr,"usage: swapfixd --report | --selftest | --check | --status | --diagnose\n");
+            fprintf(stderr,"usage: swapfixd --fusion | --report | --selftest | --check | --status | --diagnose\n");
             return 2;
         }
         if (!SFTarget() || geteuid()!=0) return 0;

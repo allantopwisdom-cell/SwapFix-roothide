@@ -1,11 +1,10 @@
 #pragma once
 #import "Legacy.h"
 #include <limits.h>
+#import "Trend.h"
 
 static inline BOOL SFCount(id v, int maximum) {
-    if (![v isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)v)!=CFNumberGetTypeID() ||
-        CFNumberIsFloatType((__bridge CFNumberRef)v)) return NO;
-    return [v unsignedLongLongValue]<=(unsigned long long)maximum;
+    return SFSmallInteger(v,(unsigned long long)maximum);
 }
 static inline BOOL SFCountsValid(NSDictionary *s) {
     for (NSString *key in @[@"selected",@"confirmed",@"pending",@"attempted",@"restoreAttempts",@"restored",@"released",@"uncertain"])
@@ -76,7 +75,9 @@ static inline NSDictionary *SFReport(BOOL target, NSDictionary *swap, NSNumber *
     NSUInteger available=0;
     for (NSString *key in SFGuideFields()) if ([guide[key] isKindOfClass:NSNumber.class]) available++;
     BOOL ok=target && swap && !issue;
-    return @{@"schema":@1,@"port":@"RH8",@"targetMatch":target?@YES:@NO,
+    return @{@"schema":@2,@"swapHistory":SFTrends(s) ?: (id)NSNull.null,
+        @"capabilities":@{@"changeCapacity":@NO,@"disableReclaim":@NO,@"forceAppSwap":@NO,
+            @"maxSelected":@(SFMaxApps),@"experimentalBand":@(SFBackground)},@"port":@"RH9",@"targetMatch":target?@YES:@NO,
         @"configuration":valid ? @"valid" : absent ? @"absent":@"invalid",
         @"enabled":valid ? config[@"enabled"] : NSNull.null,
         @"swap":swap ?: (id)NSNull.null,@"swapAllApps":whole ?: (id)NSNull.null,
@@ -110,7 +111,7 @@ static inline int SFInspect(BOOL selftest) {
     NSDictionary *r=selftest ? SFLocalReport():nil;
     BOOL target=r ? [r[@"targetMatch"] boolValue] : SFTarget();
     NSDictionary *swap=r ? (r[@"swap"]==NSNull.null ? nil:r[@"swap"]):SFSwapSample();
-    printf("SwapFix RH8 · %s · target=%s\n",selftest?"selftest":"check",target?"match":"mismatch");
+    printf("SwapFix RH9 · %s · target=%s\n",selftest?"selftest":"check",target?"match":"mismatch");
     puts(SFSwapDescription(swap).UTF8String);
     if (r) printf("整 App 换出 · %s\n",r[@"swapAllApps"]==NSNull.null?"未知":([r[@"swapAllApps"] boolValue]?"开":"关"));
     else printf("整 App 换出 · %s\n",SFWholeReadout().UTF8String);

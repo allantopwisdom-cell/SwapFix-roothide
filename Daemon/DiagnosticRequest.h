@@ -2,6 +2,7 @@
 // request must not run protect(), reset the scheduler or update its journal.
 static int requestSnapshot(void) {
     if (!SFTarget()) { puts("机型或系统版本不匹配"); return 1; }
+    NSString *revision=SFRevision(SFRead(SFConfigPath,501));
     NSString *old=SFRead(SFProbeFile,0)[@"generation"];
     if (notify_post(SFProbeEvent)!=NOTIFY_STATUS_OK) { puts("发送采样请求失败"); return 1; }
     for (int i=0;i<25;i++) {
@@ -9,10 +10,13 @@ static int requestSnapshot(void) {
         @autoreleasepool {
             NSDictionary *r=SFRead(SFProbeFile,0);
             NSString *generation=r[@"generation"],*text=r[@"text"];
-            if ([r[@"build"] isEqual:@"RH8"] && [generation isKindOfClass:NSString.class] && ![generation isEqual:old] &&
+            if ([r[@"build"] isEqual:@"RH9"] && [generation isKindOfClass:NSString.class] && ![generation isEqual:old] &&
                 [text isKindOfClass:NSString.class]) {
+                if (![revision isEqual:r[@"revision"]] || ![revision isEqual:SFRevision(SFRead(SFConfigPath,501))]) {
+                    puts("采样期间配置变化，请重新检查"); return 1;
+                }
                 puts(text.UTF8String);
-                return 0;
+                return [r[@"scanFailed"] boolValue] ? 1:0;
             }
         }
     }
