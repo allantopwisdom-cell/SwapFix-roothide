@@ -206,7 +206,12 @@ static int retryInterval(int normal, int error, BOOL configChanged, unsigned *fa
     return MAX(normal,delay[*failures]);
 }
 static BOOL due(NSDictionary *prior, NSDictionary *now, double elapsed, BOOL enabled) {
-    if (!prior || elapsed<0 || elapsed>=(enabled?60:120)) return YES;
+    // With a 60s idle poll, writing every active heartbeat would inadvertently
+    // write more often than the old 36s polling schedule. Leave headroom for
+    // another full cycle before the 180s expiry even after an early wake.
+    BOOL quiet=enabled && emptyRuns>=4 && ![now[@"confirmed"] intValue] &&
+        ![now[@"pending"] intValue] && ![now[@"error"] intValue];
+    if (!prior || elapsed<0 || elapsed>=(enabled?(quiet?100:60):120)) return YES;
     if ([prior isEqual:now]) return NO;
     // Do not write just to clear transient counters. The stored receipt
     // remains explicitly dated. Events, errors, configuration and calls

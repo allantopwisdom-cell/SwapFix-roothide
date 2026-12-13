@@ -70,6 +70,11 @@ int main(void) {
         puts("RH10 refused restore, verified retry and separate outcomes passed");
         assert(idleDelay(36,YES,YES)==36); assert(idleDelay(36,YES,YES)==36);
         assert(idleDelay(36,YES,YES)==36); assert(idleDelay(36,YES,YES)==60);
+        NSDictionary *idle=@{@"confirmed":@0,@"pending":@0,@"error":@0};
+        assert(!due(idle,idle,60,YES) && due(idle,idle,100,YES));
+        assert(due(idle,(@{@"confirmed":@1,@"pending":@0,@"error":@0}),2,YES));
+        assert(due(idle,(@{@"confirmed":@0,@"pending":@0,@"error":@1}),2,YES));
+        assert(due(idle,(@{@"confirmed":@0,@"pending":@1,@"error":@0}),2,YES));
         assert(idleDelay(12,NO,YES)==12 && emptyRuns==0);
         assert(idleDelay(12,YES,NO)==12 && emptyRuns==0);
         cycle(on,700); assert(confirmed==1);
