@@ -5,6 +5,16 @@ static NSString *journal;
 #import "../Daemon/swapfixd.m"
 #include <assert.h>
 
+#include <poll.h>
+#include <notify.h>
+static NSString *sampleFile,*selectionFile;
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v4"
+#define SFProbeFile sampleFile
+#define SFConfigPath selectionFile
+static NSDictionary *readFixture(NSString *path,uid_t ignored) { return SFRead(path,getuid()); }
+#define SFRead readFixture
+#include "../Daemon/DiagnosticRequest.h"
+#undef SFRead
 static SFEntry rows[3]={{42,0,13,0,1},{43,30,14,0,0x40},{44,30,15,0,0x41}};
 static NSArray *ids;
 static int edits;
@@ -46,6 +56,24 @@ int main(void) {
         beginCycle(); reconcile(@[]);
         assert(!leases.count && !restored && released==1 && edits==2 && !restoreAttempts);
         assert([history[0][@"code"] isEqual:@"external"]);
+        sampleFile=[journal stringByAppendingString:@".sample"];
+        selectionFile=[journal stringByAppendingString:@".selection"];
+        assert(SFSaveSelection(selectionFile,geteuid(),ids,NO,NULL));
+        int fds[2],none=-1;
+        uint32_t token=1;
+        assert(pipe(fds)==0);
+        assert(write(fds[1],&token,4)==4);
+        waitCycle(&none,&fds[0],1);
+        NSDictionary *first=SFRead(sampleFile,getuid());
+        assert([first[@"items"] count]==3 && edits==2);
+        assert(write(fds[1],&token,4)==4 && write(fds[1],&token,4)==4);
+        waitCycle(&none,&fds[0],2);
+        NSDictionary *second=SFRead(sampleFile,getuid());
+        assert(second && ![second[@"generation"] isEqual:first[@"generation"]] && edits==2);
+        close(fds[0]); close(fds[1]);
+        unlink(sampleFile.fileSystemRepresentation);
+        unlink(selectionFile.fileSystemRepresentation);
+        puts("RH4 rapid diagnostic requests delivered via pipe without policy changes");
         unlink(journal.fileSystemRepresentation);
         puts("RH4 three-app comparison: two routes to band 0 correctly distinguished");
     }

@@ -154,6 +154,15 @@ static int intervalFor(BOOL enabled, BOOL outstanding, BOOL canWake, BOOL change
     if (*stable<3) (*stable)++;
     return 12+level*8;
 }
+// Keep settings notifications and shutdown responsive when a system API
+// repeatedly refuses an operation. Changes of configuration reset the delay.
+static int retryInterval(int normal, int error, BOOL configChanged, unsigned *failures) {
+    if (configChanged || !error) *failures=0;
+    if (!error) return normal;
+    if (*failures<4) ++*failures;
+    const int delay[]={0,12,24,48,60};
+    return MAX(normal,delay[*failures]);
+}
 static BOOL due(NSDictionary *prior, NSDictionary *now, double elapsed, BOOL enabled) {
     return !prior || ![prior isEqual:now] || elapsed<0 || elapsed>=(enabled?60:120);
 }
@@ -172,7 +181,7 @@ static void status(NSString *message, BOOL active, BOOL force) {
         @"pending":@(leases.count-(NSUInteger)confirmed),@"error":@(lastError),
         @"restoreAttempts":@(restoreAttempts),@"restored":@(restored),@"released":@(released),
         @"uncertain":@(uncertain),@"events":eventLines(),@"active":active ? @YES : @NO};
-    if (!force && !due(previous,report,uptime-saved,active) && fabs((now-wall)-(uptime-saved))<5) return;
+    if (!force && !attempted && !restoreAttempts && !due(previous,report,uptime-saved,active) && fabs((now-wall)-(uptime-saved))<5) return;
     NSMutableDictionary *payload=[report mutableCopy];
     payload[@"ts"]=@((long long)now);
     if (!SFWrite(SFStatusPath,payload,0644)) { fprintf(stderr,"status write failed\n"); return; }
@@ -213,7 +222,7 @@ int main(int argc, char **argv) {
         if (lstat([SFJournalPath fileSystemRepresentation],&st)==0)
             journalBlocked=!loadCheckpoint(SFRead(SFJournalPath,0));
         else if (errno!=ENOENT) journalBlocked=YES;
-        unsigned stable=0;
+        unsigned stable=0,failures=0;
         NSDictionary *prior=nil;
         signal(SIGTERM,stopService); signal(SIGINT,stopService);
         int fd=-1,token=0,probe=-1,probeToken=0;
@@ -236,11 +245,13 @@ int main(int argc, char **argv) {
                     !p ? (absent ? @"尚未保存选择，保护关闭" : @"配置读取或校验失败，保护关闭") :
                     !enabled ? (leases.count ? @"保护关闭，仍有记录待复核" : @"配置已读取，保护关闭") :
                     (lastError ? @"本轮遇到错误" : confirmed ? @"已回读后台优先级" : @"暂无确认，可逐项检查");
-                BOOL changed=![prior isEqual:(p ?: @{})] || attempted || restoreAttempts || released || uncertain;
+                BOOL configChanged=![prior isEqual:(p ?: @{})];
+                BOOL changed=configChanged || attempted || restoreAttempts || released || uncertain;
                 prior=p ?: @{};
                 status(message,enabled || leases.count,NO);
                 if (stopping) break;
                 int seconds=intervalFor(enabled,leases.count>(NSUInteger)confirmed,fd>=0,changed,&stable);
+                if (fd>=0) seconds=retryInterval(seconds,lastError,configChanged,&failures);
                 waitCycle(&fd,&probe,seconds);
             }
         }

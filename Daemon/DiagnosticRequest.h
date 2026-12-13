@@ -26,13 +26,27 @@ static BOOL consumeEvent(struct pollfd *e) {
 }
 static void waitCycle(int *fd, int *probe, int seconds) {
     static NSTimeInterval lastSnapshot=-10;
+    static BOOL pendingSample;
     NSTimeInterval end=NSProcessInfo.processInfo.systemUptime+seconds;
     while (!stopping) {
-        NSTimeInterval left=end-NSProcessInfo.processInfo.systemUptime;
+        NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+        if (pendingSample && now-lastSnapshot>=2) {
+            @autoreleasepool {
+                pendingSample=NO;
+                lastSnapshot=now;
+                NSDictionary *r=snapshotPayload(SFRead(SFConfigPath,501));
+                if (!SFWrite(SFProbeFile,r,0644)) fprintf(stderr,"snapshot write failed\n");
+            }
+            continue;
+        }
+        NSTimeInterval left=end-now;
         if (left<=0) break;
+        // Coalesce rapid taps until the next permitted sample without resetting
+        // the normal policy deadline, even when the cycle ends while waiting.
+        if (pendingSample) left=MIN(left,lastSnapshot+2-now);
         struct pollfd events[2]={{*fd,POLLIN,0},{*probe,POLLIN,0}};
         int n=poll(events,2,(int)(left*1000)+1);
-        if (!n) break;
+        if (!n) continue;
         if (n<0) {
             if (errno==EINTR) continue;
             if (!stopping) sleep(3);
@@ -40,14 +54,7 @@ static void waitCycle(int *fd, int *probe, int seconds) {
         }
         if (events[1].revents) {
             if (!consumeEvent(&events[1])) *probe=-1;
-            else @autoreleasepool {
-                NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
-                if (now-lastSnapshot>=2) {
-                    lastSnapshot=now;
-                    NSDictionary *r=snapshotPayload(SFRead(SFConfigPath,501));
-                    if (!SFWrite(SFProbeFile,r,0644)) fprintf(stderr,"snapshot write failed\n");
-                }
-            }
+            else pendingSample=YES;
         }
         if (events[0].revents) {
             if (!consumeEvent(&events[0])) *fd=-1;

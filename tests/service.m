@@ -148,6 +148,14 @@ int main(void) {
         assert(intervalFor(NO,NO,NO,NO,&stable)==12);
         assert(!due(on,on,36,YES) && due(on,on,60,YES));
         assert(due(on,off,1,NO) && !due(off,off,60,NO) && due(off,off,120,NO));
+        unsigned failures=0;
+        assert(retryInterval(12,EPERM,YES,&failures)==12);
+        assert(retryInterval(12,EPERM,NO,&failures)==24);
+        assert(retryInterval(12,EPERM,NO,&failures)==48);
+        assert(retryInterval(12,EPERM,NO,&failures)==60);
+        assert(retryInterval(12,EPERM,NO,&failures)==60);
+        assert(retryInterval(12,0,NO,&failures)==12 && !failures);
+        puts("RH4 bounded retry checks passed");
         puts("RH4 checkpoint, restoration, external change, crash, legacy, reboot, bounded history and idle checks passed");
         unlink(journal.fileSystemRepresentation);
         puts("service simulation passed");

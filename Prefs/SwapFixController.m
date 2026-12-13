@@ -27,6 +27,9 @@
 static NSString *serviceText(void) {
     NSDictionary *s=SFRead(SFStatusPath,0);
     if (![s[@"ts"] isKindOfClass:NSNumber.class] || ![s[@"result"] isKindOfClass:NSString.class]) return @"暂无服务回执，请检查安装结果";
+    if (![s[@"build"] isEqual:@"RH4"]) return @"等待 RH4 服务回执";
+    if (![s[@"revision"] isEqual:SFRevision(SFRead(SFConfigPath,501))] && ![s[@"error"] intValue])
+        return @"名单或开关已更新，等待服务读取";
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[s[@"ts"] doubleValue];
     if (!SFFresh(s)) return @"回执已过期，服务状态未知";
     return [NSString stringWithFormat:@"%@\n已读取 %@ 个 · 已确认 %@ 个 · 待复核 %@ 个\n%.0f 秒前%@",
