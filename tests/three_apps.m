@@ -197,7 +197,7 @@ int main(void) {
         assert([activityLine(third) containsString:@"恢复回读 0"]);
         assert(![activityLine(third) containsString:@"首次发现变化"]);
         assert(!liveTraces.count && [SFRead(journal,getuid())[@"format"] isEqual:@5]);
-        assert(![SFRead(journal,getuid())[@"events"].description containsString:@"org.example"]);
+        assert(![[SFRead(journal,getuid())[@"events"] description] containsString:@"org.example"]);
         assert(![SFRead(journal,getuid()).description containsString:@"samples"]);
         puts("RH6 before-close detection, per-mode counts, bounded traces and verified restore passed");
         unlink(journal.fileSystemRepresentation);
