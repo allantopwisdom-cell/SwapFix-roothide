@@ -20,6 +20,7 @@ static volatile sig_atomic_t stopping;
 static NSMutableDictionary *leases;
 static int lastError;
 static int confirmed;
+static BOOL journalBlocked;
 static unsigned pathMiss,infoMiss,attempted;
 
 static void stopService(int sig) { (void)sig; stopping=1; }

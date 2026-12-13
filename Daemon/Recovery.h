@@ -3,7 +3,6 @@
 static NSString *bootID;
 static NSArray *history;
 static unsigned restoreAttempts, restored, released, uncertain;
-static BOOL journalBlocked;
 static BOOL numeric(id x) {
     return [x isKindOfClass:NSNumber.class] &&
         CFGetTypeID((__bridge CFTypeRef)x)!=CFBooleanGetTypeID() &&
@@ -73,7 +72,8 @@ static BOOL commitState(NSDictionary *d, NSArray *events) {
 static BOOL persist(NSDictionary *d) { return commitState(d,history); }
 static void finishRecord(NSString *key, NSString *code) {
     NSMutableDictionary *d=[leases mutableCopy];
-    NSNumber *slot=d[key][@"slot"] ?: @0;
+    NSDictionary *r=d[key];
+    NSNumber *slot=r[@"slot"] ?: @0;
     [d removeObjectForKey:key];
     NSMutableArray *events=[NSMutableArray arrayWithArray:history ?: @[]];
     [events insertObject:@{@"code":code,@"slot":slot,@"ts":@((long long)time(NULL))} atIndex:0];
