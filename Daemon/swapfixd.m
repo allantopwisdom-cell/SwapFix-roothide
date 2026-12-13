@@ -201,13 +201,13 @@ static BOOL due(NSDictionary *prior, NSDictionary *now, double elapsed, BOOL ena
 #include "DiagnosticRequest.h"
 static NSUInteger selectedCount;
 static NSString *revision;
-static void status(NSString *message, BOOL active, BOOL force) {
+static void status(NSString *message, BOOL active, BOOL force, NSString *phase) {
     static NSDictionary *previous;
     static NSTimeInterval saved;
     static NSTimeInterval wall;
     NSTimeInterval uptime=NSProcessInfo.processInfo.systemUptime;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
-    NSDictionary *report=@{@"result":message,@"build":@"RH7",@"revision":revision ?: @"",
+    NSDictionary *report=@{@"phase":phase,@"result":message,@"build":@"RH8",@"revision":revision ?: @"",
         @"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),
         @"pending":@(leases.count-(NSUInteger)confirmed),@"error":@(lastError),
         @"restoreAttempts":@(restoreAttempts),@"restored":@(restored),@"released":@(released),
@@ -222,17 +222,19 @@ static void status(NSString *message, BOOL active, BOOL force) {
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc==2 && !strcmp(argv[1],"--report")) return SFPrintReport();
         if (argc==2 && !strcmp(argv[1],"--check")) return SFInspect(NO);
         if (argc==2 && !strcmp(argv[1],"--selftest")) return SFInspect(YES);
         if (argc==2 && !strcmp(argv[1],"--diagnose")) return requestSnapshot();
         if (argc==2 && !strcmp(argv[1],"--status")) {
             NSDictionary *r=SFRead(SFStatusPath,0);
-            printf("RH7 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            printf("RH8 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
             if (!r) { puts("暂无服务回执"); return 1; }
-            if (![r[@"build"] isEqual:@"RH7"]) {
-                puts("非 RH7 回执，请检查服务是否已更新"); return 1;
+            if (![r[@"build"] isEqual:@"RH8"]) {
+                puts("非 RH8 回执，请检查服务是否已更新"); return 1;
             }
             if (!SFFresh(r)) { puts("回执过期，服务状态未知"); return 1; }
+            if (!SFCountsValid(r)) { puts("回执计数无效"); return 1; }
             printf("result=%s\nselected=%d confirmed=%d pending=%d error=%d age=%llds\n",
                 [r[@"result"] UTF8String] ?: "unknown",[r[@"selected"] intValue],
                 [r[@"confirmed"] intValue],[r[@"pending"] intValue],[r[@"error"] intValue],
@@ -242,17 +244,19 @@ int main(int argc, char **argv) {
                 [r[@"restoreAttempts"] unsignedIntValue],[r[@"restored"] unsignedIntValue],
                 [r[@"released"] unsignedIntValue],[r[@"uncertain"] unsignedIntValue]);
             puts(SFEventText(r,6).UTF8String);
+            NSString *why=SFReceiptProblem(r,SFRead(SFConfigPath,501));
+            if (why) { puts(why.UTF8String); return 1; }
             return 0;
         }
         if (argc!=1) {
-            fprintf(stderr,"usage: swapfixd --selftest | --check | --status | --diagnose\n");
+            fprintf(stderr,"usage: swapfixd --report | --selftest | --check | --status | --diagnose\n");
             return 2;
         }
         if (!SFTarget() || geteuid()!=0) return 0;
         memctl=(MemFn)dlsym(RTLD_DEFAULT,"memorystatus_control");
         pidpath=(PathFn)dlsym(RTLD_DEFAULT,"proc_pidpath");
         pidinfo=(InfoFn)dlsym(RTLD_DEFAULT,"proc_pidinfo");
-        if (!memctl || !pidpath || !pidinfo) { lastError=ENOTSUP; status(@"系统接口不可用",NO,YES); return 0; }
+        if (!memctl || !pidpath || !pidinfo) { lastError=ENOTSUP; status(@"系统接口不可用",NO,YES,@"unavailable"); return 0; }
         char boot[64]={0}; size_t n=sizeof(boot)-1;
         if (!sysctlbyname("kern.bootsessionuuid",boot,&n,NULL,0) && boot[0])
             bootID=[[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:boot]].UUIDString;
@@ -291,7 +295,7 @@ int main(int argc, char **argv) {
                 BOOL configChanged=![prior isEqual:(p ?: @{})];
                 BOOL changed=configChanged || attempted || restoreAttempts || released || uncertain;
                 prior=p ?: @{};
-                status(message,enabled || leases.count,NO);
+                status(message,enabled || leases.count,NO, (journalBlocked || !bootID || (!p && !absent)) ? @"blocked" : @"ready");
                 if (stopping) break;
                 int seconds=intervalFor(enabled,leases.count>(NSUInteger)confirmed,fd>=0,changed,&stable);
                 if (fd>=0) seconds=coolingInterval(chosen,seconds);
@@ -304,7 +308,7 @@ int main(int argc, char **argv) {
         beginCycle();
         reviewContext=@"服务停止复核";
         reconcile(@[]);
-        status(@"服务已停止",NO,YES);
+        status(@"服务已停止",NO,YES,@"stopped");
     }
     return 0;
 }

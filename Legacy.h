@@ -13,6 +13,12 @@ static inline NSString *SFOldSwitch(id v) {
         CFGetTypeID((__bridge CFTypeRef)v)!=CFBooleanGetTypeID()) return @"未提供";
     return [v boolValue] ? @"开":@"关";
 }
+static inline NSString *SFOldAge(id v) {
+    if ([v isKindOfClass:NSNumber.class] &&
+        CFGetTypeID((__bridge CFTypeRef)v)!=CFBooleanGetTypeID()) v=[v stringValue];
+    if (![v isKindOfClass:NSString.class]) return @"未提供";
+    return @{@"60":@"60 秒",@"300":@"5 分钟",@"172800":@"48 小时"}[v] ?: @"未知选项";
+}
 static inline NSDictionary *SFOldPreview(NSDictionary *d) {
     if (![d isKindOfClass:NSDictionary.class]) return nil;
     id raw=d[@"protect_bids"];
@@ -24,7 +30,7 @@ static inline NSDictionary *SFOldPreview(NSDictionary *d) {
         [ids addObject:bid];
     }
     return @{@"ids":ids.array,@"capacity":SFOldCapacity(d[@"swap_gb"]),
-        @"whole":SFOldSwitch(d[@"swap_all_apps"]),@"valid":valid ? @YES:@NO,
+        @"age":SFOldAge(d[@"swap_ripe_age"]),@"dryRun":SFOldSwitch(d[@"dry_run"]),@"whole":SFOldSwitch(d[@"swap_all_apps"]),@"valid":valid ? @YES:@NO,
         @"skipped":@(valid ? [raw count]-ids.count:0)};
 }
 static inline NSDictionary *SFOldRead(NSString *native,NSString *redirect,uid_t owner,NSString **reason) {
@@ -42,7 +48,7 @@ static inline NSString *SFOldText(NSDictionary *p) {
     if (!p) return @"未找到可用的旧版设置";
     NSString *list=[p[@"valid"] boolValue] ?
         [NSString stringWithFormat:@"名单 %lu 项 · 已过滤 %@ 项",(unsigned long)[p[@"ids"] count],p[@"skipped"]] : @"无可用名单";
-    return [NSString stringWithFormat:@"旧目标 %@ · 整 App 换出 %@\n%@",p[@"capacity"],p[@"whole"],list];
+    return [NSString stringWithFormat:@"旧目标 %@ · 整 App 换出 %@\n旧交换间隔 %@ · 只读偏好 %@\n%@",p[@"capacity"],p[@"whole"],p[@"age"],p[@"dryRun"],list];
 }
 #ifndef SF_HOST_TEST
 static inline NSDictionary *SFLegacyLocal(NSString **reason) {

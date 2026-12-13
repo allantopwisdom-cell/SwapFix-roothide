@@ -13,7 +13,7 @@
 #define SFConfigPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.plist")
 #define SFBackupPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.backup.plist")
 #define SFUndoPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.previous.plist")
-#define SFProbeEvent "com.swapfix.rh071.snapshot.v7"
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v8"
 #define SFProbeFile jbroot(@"/var/lib/swapfix071/snapshot.plist")
 #define SFStatusPath jbroot(@"/var/lib/swapfix071/status.plist")
 #define SFJournalPath jbroot(@"/var/lib/swapfix071/leases.plist")
@@ -39,7 +39,7 @@ static inline NSDictionary *SFConfig(id raw) {
     if (![ids isKindOfClass:NSArray.class] || ids.count>SFMaxApps ||
         ![enabled isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)enabled)!=CFBooleanGetTypeID()) return nil;
     for (id bid in ids) if (!SFValidID(bid)) return nil;
-    if ([NSSet setWithArray:ids].count!=ids.count) return nil;
+    if ((enabled.boolValue && !ids.count) || [NSSet setWithArray:ids].count!=ids.count) return nil;
     return @{@"protect_bids":ids,@"enabled":enabled};
 }
 
@@ -121,16 +121,25 @@ static inline BOOL SFSaveSelection(NSString *path, uid_t owner, NSArray *ids, BO
         return SFWriteError(reason,@"文件已写入，但回读校验未通过，请重新打开设置确认",0);
     return YES;
 }
-static inline NSString *SFSwapText(void) {
+static inline NSDictionary *SFSwapSample(void) {
     struct { uint64_t total, avail, used; uint32_t page; int32_t encrypted; } u={0};
     size_t n=sizeof(u);
-    if (sysctlbyname("vm.swapusage",&u,&n,NULL,0) || n<24 || u.used>u.total || u.avail>u.total)
-        return @"系统未提供有效的 Swap 数值";
-    if (!u.total) return @"当前已分配 0 MiB";
-    return [NSString stringWithFormat:@"已用 %.2f / 已分配 %.2f MiB（%.1f%%）\n剩余 %.2f MiB · %@",
-        u.used/1048576.,u.total/1048576.,100.*u.used/u.total,u.avail/1048576.,
-        n<sizeof(u) || (u.encrypted!=0 && u.encrypted!=1) ? @"加密状态未知":(u.encrypted ? @"已加密":@"未加密")];
+    if (sysctlbyname("vm.swapusage",&u,&n,NULL,0) || n<24 || u.used>u.total || u.avail>u.total ||
+        u.avail > u.total-u.used) return nil;
+    id crypt=NSNull.null;
+    if (n==sizeof(u) && (u.encrypted==0 || u.encrypted==1)) crypt=u.encrypted ? @YES : @NO;
+    return @{@"totalBytes":@(u.total),@"usedBytes":@(u.used),@"freeBytes":@(u.avail),@"encrypted":crypt};
 }
+static inline NSString *SFSwapDescription(NSDictionary *sample) {
+    if (!sample) return @"系统未提供有效的 Swap 数值";
+    double total=[sample[@"totalBytes"] doubleValue], used=[sample[@"usedBytes"] doubleValue];
+    if (!total) return @"当前已分配 0 MiB";
+    id crypt=sample[@"encrypted"];
+    return [NSString stringWithFormat:@"已用 %.2f / 已分配 %.2f MiB（%.1f%%）\n剩余 %.2f MiB · %@",
+        used/1048576.,total/1048576.,100.*used/total,[sample[@"freeBytes"] doubleValue]/1048576.,
+        crypt==NSNull.null ? @"加密状态未知":([crypt boolValue] ? @"已加密":@"未加密")];
+}
+static inline NSString *SFSwapText(void) { return SFSwapDescription(SFSwapSample()); }
 
 static inline NSString *SFRevision(NSDictionary *raw) {
     id r=raw[@"revision"];
@@ -138,7 +147,7 @@ static inline NSString *SFRevision(NSDictionary *raw) {
     return [[NSUUID alloc] initWithUUIDString:r].UUIDString ?: @"";
 }
 static inline BOOL SFFresh(NSDictionary *report) {
-    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH7"] ||
+    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH8"] ||
         ![report[@"result"] isKindOfClass:NSString.class]) return NO;
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[report[@"ts"] doubleValue];
     return age>=0 && age<=180;
@@ -179,7 +188,13 @@ static inline BOOL SFBackup(NSString *path,uid_t owner,NSArray *ids,NSString **r
 static inline BOOL SFUpdateList(NSString *path,NSString *undo,uid_t owner,NSArray *ids,BOOL enabled,NSString **reason) {
     NSDictionary *next=SFPanelConfig(ids,enabled);
     if (!next) return SFWriteError(reason,@"选择列表校验失败",0);
-    NSDictionary *old=SFConfig(SFRead(path,owner));
+    NSDictionary *raw=SFRead(path,owner);
+    NSDictionary *old=SFConfig(raw);
+    if (!old) {
+        struct stat st;
+        if (raw || !path.length || !lstat(path.fileSystemRepresentation,&st) || errno!=ENOENT)
+            return SFWriteError(reason,@"原配置异常或不可读，已保留原文件，请先核对偏好",0);
+    }
     if ([old isEqual:next]) return YES;
     if (old && ![old[@"protect_bids"] isEqual:ids]) {
         if (!SFBackup(undo,owner,old[@"protect_bids"],reason)) return NO;

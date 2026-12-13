@@ -1,0 +1,125 @@
+{
+  "binaries": {
+    "launcher": {
+      "bytes": 69088,
+      "cpu": "arm64",
+      "hasSignatureCommand": true,
+      "minimumOS": "16.0.0",
+      "sha256": "1d3b6ce6d246d2a7332b9122e459dd3977f06b2adf8f733701312b4bcc21166b",
+      "type": "executable"
+    },
+    "preferences": {
+      "bytes": 97920,
+      "cpu": "arm64e",
+      "hasSignatureCommand": true,
+      "minimumOS": "16.0.0",
+      "sha256": "5f7dc3509e813e32be86a337343ad5b29bfdf4d4f9d321586c20c72c77b099c2",
+      "type": "bundle"
+    }
+  },
+  "bundleClass": "SwapFix",
+  "exactProfile": false,
+  "methods": {
+    "SwapFix": {
+      "binaryOnly": [
+        ".cxx_destruct",
+        "refreshTimer",
+        "setRefreshTimer:"
+      ],
+      "matched": [
+        "doRespring",
+        "ensureDefaults",
+        "installFooter",
+        "openBili",
+        "respringValue:",
+        "setRespringValue:specifier:",
+        "setSwapAllValue:specifier:",
+        "specifiers",
+        "swapAllValue:",
+        "updateSwapHeader",
+        "viewDidLayoutSubviews",
+        "viewWillAppear:",
+        "viewWillDisappear:"
+      ],
+      "sourceOnly": []
+    },
+    "SwapFixAgePicker": {
+      "binaryOnly": [],
+      "matched": [
+        "ageValue:",
+        "setAgeValue:specifier:",
+        "specifiers",
+        "viewDidLoad"
+      ],
+      "sourceOnly": []
+    },
+    "SwapFixAppPicker": {
+      "binaryOnly": [
+        ".cxx_destruct",
+        "apps",
+        "query",
+        "selected",
+        "setApps:",
+        "setQuery:",
+        "setSelected:"
+      ],
+      "matched": [
+        "appValue:",
+        "loadApps",
+        "searchBar:textDidChange:",
+        "setAppValue:specifier:",
+        "specifiers",
+        "viewDidLoad"
+      ],
+      "sourceOnly": []
+    },
+    "SwapFixCapacityPicker": {
+      "binaryOnly": [],
+      "matched": [
+        "capValue:",
+        "setCapValue:specifier:",
+        "specifiers",
+        "viewDidLoad"
+      ],
+      "sourceOnly": []
+    }
+  },
+  "packageFiles": 22,
+  "profilesForModel": [
+    "iPhone15,3/20E252"
+  ],
+  "pythonFiles": 10,
+  "resources": {
+    "Info.plist": {
+      "sameBytes": false,
+      "sha071": "0cfb126a7f69a14e35133bba2967b95d36ed4707413299a9b39544e86ad8f59a",
+      "sha216": "f65856c21fff285026040e7d27680ca88d4ff903486e56c240327522abc269c4"
+    },
+    "Root.plist": {
+      "sameBytes": false,
+      "sha071": "fdcd0ff1f3155abcf6156b4b6fe6caceb0dab42d92b6cac2bc08404cde97ab42",
+      "sha216": "a25df30eece0e0da89b677b9165b2ffe6639e2ada71d3f8b72455ea2db7c1311"
+    },
+    "SwapFix.plist": {
+      "sameBytes": true,
+      "sha071": "503bc01d2317337782774231d0ef79f791f0489e353f552861f57ff861c4afa9",
+      "sha216": "503bc01d2317337782774231d0ef79f791f0489e353f552861f57ff861c4afa9"
+    },
+    "icon@2x.png": {
+      "sameBytes": true,
+      "sha071": "5e4eb69439a3548638180e95362a5f5207c8c42dae11faaab9350dd0e785f96e",
+      "sha216": "5e4eb69439a3548638180e95362a5f5207c8c42dae11faaab9350dd0e785f96e"
+    }
+  },
+  "rootMenu": [
+    "虚拟内存",
+    "swap 容量",
+    "iPad 式整 App 换出",
+    "后台保护",
+    "选择保护 App"
+  ],
+  "sourceClassesWithoutSymbols": [
+    "SwapFixMonitor",
+    "SwapFixRespringController"
+  ]
+}

@@ -71,7 +71,7 @@ int main(void) {
         unlink(undo.fileSystemRepresentation);
         unlink(file.fileSystemRepresentation);
         unlink(backup.fileSystemRepresentation);
-        puts("RH7 backup, previous list, disabled restore, stale version and unchanged write checks passed");
+        puts("RH8 backup, previous list, disabled restore, stale version and unchanged write checks passed");
         puts("RH2 selection, toggle, clear, backup, restore and error cases passed");
         puts("configuration tests passed");
     }

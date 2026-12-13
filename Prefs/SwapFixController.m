@@ -18,7 +18,7 @@
 @implementation SwapFixController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"SwapFix RH7";
+    self.title=@"SwapFix RH8";
     SFPanel *panel=[[SFPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
     [self addChildViewController:panel];
     panel.view.frame=self.view.bounds;
@@ -30,13 +30,12 @@
 static NSString *serviceText(void) {
     NSDictionary *s=SFRead(SFStatusPath,0);
     if (![s[@"ts"] isKindOfClass:NSNumber.class] || ![s[@"result"] isKindOfClass:NSString.class]) return @"暂无服务回执，请检查安装结果";
-    if (![s[@"build"] isEqual:@"RH7"]) return @"等待 RH7 服务回执";
-    if (![s[@"revision"] isEqual:SFRevision(SFRead(SFConfigPath,501))] && ![s[@"error"] intValue])
-        return @"名单或开关已更新，等待服务读取";
+    if (![s[@"build"] isEqual:@"RH8"]) return @"等待 RH8 服务回执";
+    NSString *issue=SFReceiptProblem(s,SFRead(SFConfigPath,501));
+    if (issue && (!SFFresh(s) || !SFCountsValid(s))) return issue;
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[s[@"ts"] doubleValue];
-    if (!SFFresh(s)) return @"回执已过期，服务状态未知";
     return [NSString stringWithFormat:@"%@\n已读取 %@ 个 · 已确认 %@ 个 · 待复核 %@ 个\n%.0f 秒前%@",
-        s[@"result"],s[@"selected"] ?: @"—",s[@"confirmed"],s[@"pending"],age,
+        issue ?: s[@"result"],s[@"selected"] ?: @"—",s[@"confirmed"],s[@"pending"],age,
         [s[@"error"] intValue] ? [NSString stringWithFormat:@"\n系统返回错误 %@",s[@"error"]] : @""];
 }
 @implementation SFPanel
@@ -70,7 +69,7 @@ static NSString *serviceText(void) {
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return SFTarget()?4:1; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section==0) return 4;
+    if (section==0) return 5;
     if (section==1) return 2;
     if (section==2) return 1+self.ids.count;
     return 4;
@@ -82,7 +81,7 @@ static NSString *serviceText(void) {
     return @[@"恢复记录使用调整当时的名单序号。Swap 分配量随负载变化，本版不扩容或强制换出。",
              @"仅尝试调整已选且挂起的空闲主程序。系统仍可终止它们。",
              @"点击读取后显示最近 5 次档位记录。采样间隔内的变化时间未知。冷却排除按 App 计数。服务重启或移出名单会清除对应统计。",
-             @"原版 0.7.1 和 2.1.6 共用偏好格式。只导入所选 App，旧容量及换出目标仅供对照。恢复或导入后保护关闭。\nSwapFix 0.7.1 RH7 · 原作 Gavin小明 · 免费，禁止收费"][section];
+             @"原版 0.7.1 和 2.1.6 共用偏好格式。只导入所选 App，旧容量及换出目标仅供对照。恢复或导入后保护关闭。\nSwapFix 0.7.1 RH8 · 原作 Gavin小明 · 免费，禁止收费"][section];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
@@ -91,13 +90,18 @@ static NSString *serviceText(void) {
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
     NSInteger r=index.row;
     if (index.section==0) {
-        cell.textLabel.text=@[@"Swap",@"整 App 换出",@"服务回执",@"最近恢复与异常"][r];
+        cell.textLabel.text=@[@"Swap",@"整 App 换出",@"服务回执",@"最近恢复与异常",@"设备与服务自检"][r];
         if (!r) cell.detailTextLabel.text=SFSwapText();
         if (r==1) cell.detailTextLabel.text=SFWholeReadout();
         if (r==2) cell.detailTextLabel.text=SFTarget()?serviceText():@"仅支持 iPhone15,3 · 20F66";
+        if (r==4) {
+            cell.detailTextLabel.text=@"按需读取 · 不更改配置";
+            cell.textLabel.textColor=UIColor.systemBlueColor;
+            cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+        }
         if (r==3) {
             NSDictionary *s=SFRead(SFStatusPath,0);
-            cell.detailTextLabel.text=SFFresh(s)?SFEventText(s,3):@"等待 RH7 回执";
+            cell.detailTextLabel.text=SFFresh(s)?SFEventText(s,3):@"等待 RH8 回执";
         }
     } else if (index.section==1) {
         if (!r) {
@@ -165,7 +169,7 @@ static NSString *serviceText(void) {
         else for (int i=0;i<25;i++) {
             usleep(200000);
             NSDictionary *r=SFRead(SFProbeFile,0);
-            if (![r[@"build"] isEqual:@"RH7"] || !r[@"generation"] || [old isEqual:r[@"generation"]]) continue;
+            if (![r[@"build"] isEqual:@"RH8"] || !r[@"generation"] || [old isEqual:r[@"generation"]]) continue;
             NSDictionary *now=SFRead(SFConfigPath,501);
             if (![revision isEqual:r[@"revision"]] || ![revision isEqual:SFRevision(now)] ||
                 ![SFConfig(now)[@"protect_bids"] isEqual:ids]) {
@@ -197,6 +201,20 @@ static NSString *serviceText(void) {
 }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
     [table deselectRowAtIndexPath:index animated:YES];
+    if (index.section==0 && index.row==4) {
+        NSDictionary *r=SFLocalReport();
+        NSMutableString *text=[SFReportSummary(r) mutableCopy];
+        NSArray *labels=@[@"私有与共享页比例",@"App 空闲延迟",@"系统进程空闲延迟",@"冻结页上限",@"冻结页下限",
+                          @"冻结进程上限",@"每日降档上限",@"冻结候选档上限",@"冻结进程下限"];
+        [text appendString:@"\n\n系统原始读数"];
+        NSUInteger i=0;
+        for (NSString *key in SFGuideFields()) {
+            id v=r[@"memorystatus"][key];
+            [text appendFormat:@"\n%@  %@",labels[i++],v==NSNull.null?@"未知":v];
+        }
+        SFAlert(self,text);
+        return;
+    }
     if (index.section==1 && index.row==1)
         [self.navigationController pushViewController:[[SwapFixAppPicker alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
     if (index.section==2 && !index.row) [self sample];

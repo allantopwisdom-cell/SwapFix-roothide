@@ -54,7 +54,7 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
         }
     }
     NSMutableArray *lines=[NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"RH7 只读采样 · 保护%@ · 已选 %lu",
+        [NSString stringWithFormat:@"RH8 只读采样 · 保护%@ · 已选 %lu",
             [valid[@"enabled"] boolValue]?@"开启":@"关闭",(unsigned long)ids.count]];
     NSUInteger index=0;
     for (NSString *bid in ids) {
@@ -76,5 +76,5 @@ static NSDictionary *snapshotPayload(NSDictionary *raw) {
     NSMutableArray *items=[NSMutableArray array];
     NSString *text=SFDescribe(raw,items);
     return @{@"text":text,@"activity":activityTotals(),@"items":items,@"revision":SFRevision(raw),
-             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH7"};
+             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH8"};
 }
