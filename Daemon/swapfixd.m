@@ -4,6 +4,10 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <time.h>
+#ifndef SF_HOST_TEST
+#include <notify.h>
+#include <poll.h>
+#endif
 
 typedef int (*MemFn)(uint32_t,int32_t,uint32_t,void *,size_t);
 typedef int (*PathFn)(int,void *,uint32_t);
@@ -22,6 +26,9 @@ static uint64_t uniqueID(int pid) {
         uint32_t reserved; uint64_t reserved2[2]; } i={0};
     return pidinfo(pid,17,0,&i,sizeof(i))==(int)sizeof(i) ? i.unique : 0;
 }
+#ifdef SF_HOST_TEST
+static NSString *appID(int pid);
+#else
 static NSString *appID(int pid) {
     char buf[4096]={0};
     if (pidpath(pid,buf,sizeof(buf)-1)<=0) return nil;
@@ -33,10 +40,11 @@ static NSString *appID(int pid) {
     if (parts.count!=3 || ![[NSUUID alloc] initWithUUIDString:parts[0]] ||
         ![parts[1] hasSuffix:@".app"]) return nil;
     NSString *plist=[path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"Info.plist"];
-    NSDictionary *d=[NSDictionary dictionaryWithContentsOfFile:plist];
+    NSDictionary *d=[NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:plist] error:NULL];
     if (![path.lastPathComponent isEqual:d[@"CFBundleExecutable"]]) return nil;
     return SFValidID(d[@"CFBundleIdentifier"]) ? d[@"CFBundleIdentifier"] : nil;
 }
+#endif
 static BOOL current(int pid, SFEntry *e) {
     return memctl(1,pid,0,e,sizeof(*e))==(int)sizeof(*e) && e->pid==pid;
 }
@@ -96,7 +104,7 @@ static void protect(NSArray *chosen) {
         NSString *key=@(e.pid).stringValue;
         if (leases[key]) continue;
         uint64_t id0=uniqueID(e.pid);
-        if (!id0) { lastError=EACCES; continue; }
+        if (!id0) continue;
         NSString *bid=appID(e.pid);
         if (!bid || ![wanted containsObject:bid]) continue;
         NSMutableDictionary *next=[leases mutableCopy];
@@ -117,6 +125,7 @@ static BOOL validJournal(NSDictionary *d) {
     }
     return YES;
 }
+#ifndef SF_HOST_TEST
 static void status(NSString *message) {
     NSDictionary *report=@{@"ts":@((long long)time(NULL)),@"result":message,
         @"confirmed":@(confirmed),@"pending":@(leases.count-confirmed),@"error":@(lastError)};
@@ -141,6 +150,8 @@ int main(int argc, char **argv) {
         } else if (errno==ENOENT) leases=[NSMutableDictionary dictionary];
         else { status(@"无法读取恢复记录"); return 0; }
         signal(SIGTERM,stopService); signal(SIGINT,stopService);
+        int fd=-1,token=0;
+        if (notify_register_file_descriptor("com.swapfix.rh071.changed",&fd,0,&token)!=NOTIFY_STATUS_OK) fd=-1;
         while (!stopping) {
             @autoreleasepool {
                 lastError=confirmed=0;
@@ -149,16 +160,28 @@ int main(int argc, char **argv) {
                 NSArray *chosen=enabled ? p[@"protect_bids"] : @[];
                 reconcile(chosen);
                 protect(chosen);
-                status(!p ? @"无有效配置，保护关闭" : enabled ? @"已启用，等待符合条件的 App" : @"保护关闭");
-                for (int i=0;i<((chosen.count||leases.count)?12:60) && !stopping;i+=3) {
-                    sleep(3);
-                    if (![(SFConfig(SFRead(SFConfigPath,501)) ?: @{}) isEqual:(p ?: @{})]) break;
+                status(!p ? @"无有效配置，保护关闭" : !enabled ? @"保护关闭" :
+                    (confirmed ? @"已回读后台优先级" : @"等待符合条件的 App"));
+                if (stopping) break;
+                int seconds=(chosen.count || leases.count || fd<0) ? 12 : 60;
+                struct pollfd event={fd,POLLIN,0};
+                int result=poll(&event,1,seconds*1000);
+                if (result>0 && (event.revents&POLLIN)) {
+                    uint32_t notification;
+                    if (read(fd,&notification,sizeof(notification))!=(ssize_t)sizeof(notification)) fd=-1;
+                    if (!stopping) sleep(1);
+                } else if (result>0 || (result<0 && errno!=EINTR)) {
+                    fd=-1;
+                    if (!stopping) sleep(3);
                 }
             }
         }
+        if (fd>=0) notify_cancel(token);
         lastError=confirmed=0;
         reconcile(@[]);
         status(@"服务已停止");
     }
     return 0;
 }
+
+#endif

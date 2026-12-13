@@ -5,6 +5,8 @@
 本构建使用 xz），避免手工解 ar/xz。要求 macOS runner 已 brew install dpkg。
 """
 import io
+import plistlib
+import hashlib
 import sys
 import struct
 import tarfile
@@ -21,6 +23,12 @@ def untar(blob):
     entries = {}
     with tarfile.open(fileobj=io.BytesIO(blob), mode='r:') as t:
         for m in t.getmembers():
+            assert m.uid==m.gid==0 and '..' not in m.name.split('/') and not m.name.startswith('/')
+            if m.isdir():
+                continue
+            assert m.isfile() and m.name not in entries and not m.mode & 0o6022, m.name
+            if m.name.split('/')[-1] in ('postinst','prerm','swapfixd','SwapFix'):
+                assert m.mode & 0o111, m.name
             f = t.extractfile(m)
             entries[m.name] = f.read() if f else b''
     return entries
@@ -39,6 +47,48 @@ def macho_slices(blob):
         return [(struct.unpack('<I', blob[4:8])[0], struct.unpack('<I', blob[8:12])[0] & 0xFFFFFF)]
     raise AssertionError('not a Mach-O (magic 0x%x)' % magic)
 
+
+def check_code(blob, kind):
+    assert set(macho_slices(blob))=={(0x100000C,0),(0x100000C,2)}
+    for index in range(2):
+        off,length=struct.unpack_from('>II',blob,16+index*20)
+        image=blob[off:off+length]
+        assert len(image)==length
+        magic,cpu,sub,filetype,count=struct.unpack_from('<5I',image)
+        assert magic==0xfeedfacf and filetype==kind and (cpu,sub&0xffffff)==macho_slices(blob)[index]
+        pos=32
+        sig=ios=False
+        for _ in range(count):
+            cmd,size=struct.unpack_from('<II',image,pos)
+            assert size>=8 and pos+size<=length
+            if cmd==0x32:
+                platform,minimum=struct.unpack_from('<II',image,pos+8)
+                assert platform==2 and minimum==0x100500, hex(minimum)
+                ios=True
+            if cmd==0x1d:
+                start,total=struct.unpack_from('<II',image,pos+8)
+                assert start+total<=length
+                m,sl,n=struct.unpack_from('>III',image,start)
+                assert m==0xfade0cc0 and sl<=total
+                for j in range(n):
+                    slot,at=struct.unpack_from('>II',image,start+12+j*8)
+                    if slot!=0: continue
+                    cd=start+at
+                    fields=struct.unpack_from('>9I4B',image,cd)
+                    assert fields[0]==0xfade0c02
+                    loc,nslots,limit=fields[4],fields[7],fields[8]
+                    hlen,algo,_,shift=fields[9:]
+                    digest={1:hashlib.sha1,2:hashlib.sha256,3:hashlib.sha256,4:hashlib.sha384}[algo]
+                    assert 0<shift<20 and limit==start and hlen and nslots==(limit+(1<<shift)-1)>>shift
+                    for k in range(nslots):
+                        page=image[k<<shift:min((k+1)<<shift,limit)]
+                        addr=cd+loc+k*hlen
+                        assert digest(page).digest()[:hlen]==image[addr:addr+hlen]
+                    sig=True
+            pos+=size
+        assert sig and ios
+        assert not any(token in image for token in (b'kwrite',b'kreadbuf',b'libjailbreak'))
+        print('code pages verified',kind,sub&0xffffff,nslots)
 
 def main():
     path = sys.argv[1]
@@ -80,6 +130,17 @@ def main():
     bundle = data_norm.get('Library/PreferenceBundles/SwapFix.bundle/SwapFix')
     assert bundle is not None, 'missing binary payload: prefs bundle'
     assert (0x100000C, 2) in macho_slices(bundle), 'bundle must contain arm64e slice'
+    check_code(daemon,2)
+    check_code(bundle,8)
+    base='Library/PreferenceBundles/SwapFix.bundle/'
+    info=plistlib.loads(data_norm[base+'Info.plist'])
+    entry=plistlib.loads(data_norm['Library/PreferenceLoader/Preferences/SwapFix.plist'])['entry']
+    launch=plistlib.loads(data_norm['Library/LaunchDaemons/com.swapfix.rh071d.plist'])
+    assert launch['ProgramArguments']==['/usr/local/bin/swapfixd'] and launch['Label']=='com.swapfix.rh071d'
+    assert entry['detail']==info['NSPrincipalClass']=='SwapFixController'
+    assert entry['bundle']==info['CFBundleExecutable']=='SwapFix' and base+entry['icon'] in names
+    assert b'SwapFixController' in bundle and b'SwapFixAppPicker' in bundle
+    assert 'var/lib/swapfix071/version' in names and not any(k.startswith('var/jb/') for k in names)
     print('payload OK:', len(names), 'files; slices:', slices)
     print('VERIFY PASS:', path)
 

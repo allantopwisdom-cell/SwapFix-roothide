@@ -10,6 +10,7 @@ concurrency:
   cancel-in-progress: false
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
   HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
   THEOS: ${{ github.workspace }}/theos-roothide
   SDK_SOURCE: ${{ github.workspace }}/sdk-source
@@ -29,6 +30,9 @@ jobs:
           "$RUNNER_TEMP/policy"
           clang -fobjc-arc -framework Foundation tests/config.m -o "$RUNNER_TEMP/check-config"
           "$RUNNER_TEMP/check-config"
+          clang -fobjc-arc -framework Foundation tests/service.m -o "$RUNNER_TEMP/service"
+          "$RUNNER_TEMP/service"
+          python3 tests/lifecycle.py
       - uses: actions/checkout@v4
         with:
           repository: roothide/theos
@@ -47,6 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install ldid dpkg xz
+          chmod +x scripts/makedeb.sh layout/DEBIAN/postinst layout/DEBIAN/prerm
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
           echo "$THEOS/bin" >> "$GITHUB_PATH"
           test ! -d "$THEOS/sdks/iPhoneOS16.5.sdk"
