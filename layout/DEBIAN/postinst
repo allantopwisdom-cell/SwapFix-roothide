@@ -15,4 +15,4 @@ if launchctl print "$label" >/dev/null 2>&1; then
     launchctl bootout "$label"
 fi
 launchctl bootstrap system "$path"
-echo '请完全关闭并重开设置，确认标题为 SwapFix RH9。覆盖升级保留原开关状态。'
+echo '请完全关闭并重开设置，确认标题为 SwapFix RH10。覆盖升级保留原开关状态。'

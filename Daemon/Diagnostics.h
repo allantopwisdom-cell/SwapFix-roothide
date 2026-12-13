@@ -56,7 +56,7 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details, NSStr
         }
     }
     NSMutableArray *lines=[NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"RH9 只读采样 · 保护%@ · 已选 %lu",
+        [NSString stringWithFormat:@"RH10 只读采样 · 保护%@ · 已选 %lu",
             [valid[@"enabled"] boolValue]?@"开启":@"关闭",(unsigned long)ids.count]];
     NSUInteger frozen=0;
     for (NSNumber *v in verified.allValues) if (v.boolValue) frozen++;
@@ -86,5 +86,5 @@ static NSDictionary *snapshotPayload(NSDictionary *raw) {
     NSString *text=SFDescribe(raw,items,&overview);
     BOOL scanFailed=[SFConfig(raw)[@"protect_bids"] count]>0 && overview==nil;
     return @{@"scanFailed":scanFailed ? @YES:@NO,@"text":text,@"overview":overview ?: @"",@"activity":activityTotals(),@"items":items,@"revision":SFRevision(raw),
-             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH9"};
+             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH10"};
 }

@@ -10,7 +10,7 @@ static int requestSnapshot(void) {
         @autoreleasepool {
             NSDictionary *r=SFRead(SFProbeFile,0);
             NSString *generation=r[@"generation"],*text=r[@"text"];
-            if ([r[@"build"] isEqual:@"RH9"] && [generation isKindOfClass:NSString.class] && ![generation isEqual:old] &&
+            if ([r[@"build"] isEqual:@"RH10"] && [generation isKindOfClass:NSString.class] && ![generation isEqual:old] &&
                 [text isKindOfClass:NSString.class]) {
                 if (![revision isEqual:r[@"revision"]] || ![revision isEqual:SFRevision(SFRead(SFConfigPath,501))]) {
                     puts("采样期间配置变化，请重新检查"); return 1;
@@ -57,7 +57,7 @@ static void waitCycle(int *fd, int *probe, int seconds) {
             break;
         }
         if (events[1].revents) {
-            if (!consumeEvent(&events[1])) *probe=-1;
+            if (!consumeEvent(&events[1])) { *probe=-1; break; }
             else pendingSample=YES;
         }
         if (events[0].revents) {

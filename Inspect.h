@@ -1,7 +1,7 @@
 #pragma once
 #import "Legacy.h"
 #include <limits.h>
-#import "Trend.h"
+#import "Runtime.h"
 
 static inline BOOL SFCount(id v, int maximum) {
     return SFSmallInteger(v,(unsigned long long)maximum);
@@ -75,9 +75,9 @@ static inline NSDictionary *SFReport(BOOL target, NSDictionary *swap, NSNumber *
     NSUInteger available=0;
     for (NSString *key in SFGuideFields()) if ([guide[key] isKindOfClass:NSNumber.class]) available++;
     BOOL ok=target && swap && !issue;
-    return @{@"schema":@2,@"swapHistory":SFTrends(s) ?: (id)NSNull.null,
+    return @{@"schema":@2,@"runtime":SFRuntime(s) ?: (id)NSNull.null,@"swapHistory":SFTrends(s) ?: (id)NSNull.null,
         @"capabilities":@{@"changeCapacity":@NO,@"disableReclaim":@NO,@"forceAppSwap":@NO,
-            @"maxSelected":@(SFMaxApps),@"experimentalBand":@(SFBackground)},@"port":@"RH9",@"targetMatch":target?@YES:@NO,
+            @"maxSelected":@(SFMaxApps),@"experimentalBand":@(SFBackground)},@"port":@"RH10",@"targetMatch":target?@YES:@NO,
         @"configuration":valid ? @"valid" : absent ? @"absent":@"invalid",
         @"enabled":valid ? config[@"enabled"] : NSNull.null,
         @"swap":swap ?: (id)NSNull.null,@"swapAllApps":whole ?: (id)NSNull.null,
@@ -111,7 +111,7 @@ static inline int SFInspect(BOOL selftest) {
     NSDictionary *r=selftest ? SFLocalReport():nil;
     BOOL target=r ? [r[@"targetMatch"] boolValue] : SFTarget();
     NSDictionary *swap=r ? (r[@"swap"]==NSNull.null ? nil:r[@"swap"]):SFSwapSample();
-    printf("SwapFix RH9 · %s · target=%s\n",selftest?"selftest":"check",target?"match":"mismatch");
+    printf("SwapFix RH10 · %s · target=%s\n",selftest?"selftest":"check",target?"match":"mismatch");
     puts(SFSwapDescription(swap).UTF8String);
     if (r) printf("整 App 换出 · %s\n",r[@"swapAllApps"]==NSNull.null?"未知":([r[@"swapAllApps"] boolValue]?"开":"关"));
     else printf("整 App 换出 · %s\n",SFWholeReadout().UTF8String);

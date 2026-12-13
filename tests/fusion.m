@@ -6,7 +6,7 @@ static NSDictionary *sample(int total,int used) {
     return @{@"totalBytes":@((uint64_t)total*1048576),@"usedBytes":@((uint64_t)used*1048576)};
 }
 static NSMutableDictionary *ready(NSArray *list) {
-    return [@{@"phase":@"ready",@"build":@"RH9",@"ts":@(time(NULL)),@"result":@"ready",
+    return [@{@"phase":@"ready",@"build":@"RH10",@"ts":@(time(NULL)),@"result":@"ready",
         @"observations":list} mutableCopy];
 }
 int main(void) {
@@ -54,6 +54,6 @@ int main(void) {
         assert(![r.description containsString:@"org.secret.user"] && [NSJSONSerialization isValidJSONObject:r]);
         for (NSString *k in @[@"changeCapacity",@"disableReclaim",@"forceAppSwap"])
             assert([r[@"capabilities"][k] isEqual:@NO]);
-        puts("RH9 fusion: window, missing samples, 64-bit totals, restart, privacy and capability checks passed");
+        puts("RH10 fusion: window, missing samples, 64-bit totals, restart, privacy and capability checks passed");
     }
 }

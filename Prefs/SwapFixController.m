@@ -18,7 +18,7 @@
 @implementation SwapFixController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"SwapFix RH9";
+    self.title=@"SwapFix RH10";
     SFPanel *panel=[[SFPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
     [self addChildViewController:panel];
     panel.view.frame=self.view.bounds;
@@ -30,7 +30,7 @@
 static NSString *serviceText(void) {
     NSDictionary *s=SFRead(SFStatusPath,0);
     if (![s[@"ts"] isKindOfClass:NSNumber.class] || ![s[@"result"] isKindOfClass:NSString.class]) return @"暂无服务回执，请检查安装结果";
-    if (![s[@"build"] isEqual:@"RH9"]) return @"等待 RH9 服务回执";
+    if (![s[@"build"] isEqual:@"RH10"]) return @"等待 RH10 服务回执";
     NSString *issue=SFReceiptProblem(s,SFRead(SFConfigPath,501));
     if (issue && (!SFFresh(s) || !SFCountsValid(s))) return issue;
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[s[@"ts"] doubleValue];
@@ -81,7 +81,7 @@ static NSString *serviceText(void) {
     return @[@"恢复记录使用调整当时的名单序号。Swap 分配量随负载变化，本版不扩容或强制换出。",
              @"仅尝试调整已选且挂起的空闲主程序。系统仍可终止它们。",
              @"点击读取后显示最近 5 次档位记录。采样间隔内的变化时间未知。冷却排除按 App 计数。服务重启或移出名单会清除对应统计。",
-             @"原版 0.7.1 和 2.1.6 共用偏好格式。只导入所选 App，旧容量及换出目标仅供对照。恢复或导入后保护关闭。\nSwapFix 0.7.1 RH9 · 原作 Gavin小明 · 免费，禁止收费"][section];
+             @"原版 0.7.1 和 2.1.6 共用偏好格式。只导入所选 App，旧容量及换出目标仅供对照。恢复或导入后保护关闭。\nSwapFix 0.7.1 RH10 · 原作 Gavin小明 · 免费，禁止收费"][section];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
@@ -106,7 +106,7 @@ static NSString *serviceText(void) {
         }
         if (r==3) {
             NSDictionary *s=SFRead(SFStatusPath,0);
-            cell.detailTextLabel.text=SFFresh(s)?SFEventText(s,3):@"等待 RH9 回执";
+            cell.detailTextLabel.text=SFFresh(s)?SFEventText(s,3):@"等待 RH10 回执";
         }
     } else if (index.section==1) {
         if (!r) {
@@ -174,7 +174,7 @@ static NSString *serviceText(void) {
         else for (int i=0;i<25;i++) {
             usleep(200000);
             NSDictionary *r=SFRead(SFProbeFile,0);
-            if (![r[@"build"] isEqual:@"RH9"] || !r[@"generation"] || [old isEqual:r[@"generation"]]) continue;
+            if (![r[@"build"] isEqual:@"RH10"] || !r[@"generation"] || [old isEqual:r[@"generation"]]) continue;
             NSDictionary *now=SFRead(SFConfigPath,501);
             if (![revision isEqual:r[@"revision"]] || ![revision isEqual:SFRevision(now)] ||
                 ![SFConfig(now)[@"protect_bids"] isEqual:ids]) {

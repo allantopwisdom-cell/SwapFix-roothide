@@ -9,6 +9,7 @@ static NSTimeInterval tick(void) { return testClock; }
 #else
 static NSTimeInterval tick(void) { return NSProcessInfo.processInfo.systemUptime; }
 #endif
+#include "Health.h"
 #include "Timeline.h"
 static void trackSelection(NSArray *ids) {
     if (!appStats) appStats=[NSMutableDictionary dictionary];
@@ -21,6 +22,10 @@ static BOOL externalChange(NSString *code) {
     return [code isEqual:@"band"] || [code isEqual:@"data"] || [code isEqual:@"both"];
 }
 static void countAction(NSString *bid, NSString *code) {
+    if (externalChange(code)) externalTotal++;
+    else if ([code isEqual:@"restored"]) restoredTotal++;
+    else if ([code isEqual:@"unknown"] || [code isEqual:@"unverified"]) uncertainTotal++;
+    else if ([code isEqual:@"identity"] || [code isEqual:@"exited"] || [code isEqual:@"boot"]) endedTotal++;
     if (!bid) return;
     NSMutableDictionary *m=appStats[bid];
     if (!m) return;
@@ -73,6 +78,6 @@ static NSString *activityLine(NSString *bid) {
 }
 static NSString *activityTotals(void) {
     return [NSString stringWithFormat:
-        @"本次服务运行 %.0f 秒 · 策略周期 %llu\n策略扫描 %llu · 冷却跳过 %llu\n诊断扫描 %llu · 状态写入 %llu\n%@\n%@",
-        MAX(0.,tick()-startedAt),policyCycles,policyScans,skippedScans,probeScans,receiptWrites,modeText(1),modeText(0)];
+        @"本次服务运行 · 策略周期 %llu · 冷却跳过 %llu\n%@\n%@\n%@",
+        policyCycles,skippedScans,SFRuntimeText(healthReadout(receiptWrites)),modeText(1),modeText(0)];
 }

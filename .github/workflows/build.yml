@@ -40,6 +40,8 @@ jobs:
           "$RUNNER_TEMP/report"
           clang -fobjc-arc -Wall -Werror -framework Foundation -framework CoreFoundation tests/fusion.m -o "$RUNNER_TEMP/fusion"
           "$RUNNER_TEMP/fusion"
+          clang -fobjc-arc -framework Foundation -framework CoreFoundation tests/stability.m -o "$RUNNER_TEMP/stability"
+          "$RUNNER_TEMP/stability"
           python3 tests/lifecycle.py
       - uses: actions/checkout@v5
         with:
@@ -80,7 +82,7 @@ jobs:
       - name: 上传交付工件
         uses: actions/upload-artifact@v4
         with:
-          name: SwapFix-071-RH9-20F66
+          name: SwapFix-071-RH10-20F66
           path: |
             packages/roothide/*.deb
             packages/roothide/payload.tar.gz

@@ -13,7 +13,7 @@
 #define SFConfigPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.plist")
 #define SFBackupPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.backup.plist")
 #define SFUndoPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.previous.plist")
-#define SFProbeEvent "com.swapfix.rh071.snapshot.v9"
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v10"
 #define SFProbeFile jbroot(@"/var/lib/swapfix071/snapshot.plist")
 #define SFStatusPath jbroot(@"/var/lib/swapfix071/status.plist")
 #define SFJournalPath jbroot(@"/var/lib/swapfix071/leases.plist")
@@ -147,7 +147,7 @@ static inline NSString *SFRevision(NSDictionary *raw) {
     return [[NSUUID alloc] initWithUUIDString:r].UUIDString ?: @"";
 }
 static inline BOOL SFFresh(NSDictionary *report) {
-    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH9"] ||
+    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH10"] ||
         ![report[@"result"] isKindOfClass:NSString.class]) return NO;
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[report[@"ts"] doubleValue];
     return age>=0 && age<=180;

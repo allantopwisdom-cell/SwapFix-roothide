@@ -1,8 +1,8 @@
 Package: com.swapfix.rh071
-Name: SwapFix RH9 · 融合测试版
-Version: 0.7.1~rh9
+Name: SwapFix RH10 · 稳定性测试版
+Version: 0.7.1~rh10
 Architecture: iphoneos-arm64e
-Description: iPhone15,3 20F66 | 基于 0.7.1，支持原版 2.1.6 名单导入、现场诊断、Swap 趋势、档位时间线及可选后台保护。无扩容或强制换出。
+Description: iPhone15,3 20F66 | 基于 0.7.1，支持原版 2.1.6 名单导入、恢复原因、运行开销、Swap 趋势、档位时间线及可选后台保护。无扩容或强制换出。
 Maintainer: SwapFix port team
 Author: gavin (original SwapFix), SwapFix port team
 Section: Tweaks

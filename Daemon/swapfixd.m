@@ -82,15 +82,23 @@ static void reconcile(NSArray *chosen) {
             continue;
         }
         int pid=key.intValue;
+        BOOL undo=![chosen containsObject:r[@"bid"]];
         SFEntry e={0};
         errno=0;
         if (!current(pid,&e)) {
             if (errno==ESRCH) finishRecord(key,@"exited");
-            else lastError=errno ?: EIO;
+            else {
+                lastError=errno ?: EIO;
+                if (undo) recoveryNote(key,r,@"暂缓恢复 · 无法读取进程",lastError);
+            }
             continue;
         }
         uint64_t id0=uniqueID(pid);
-        if (!id0) { lastError=EACCES; continue; }
+        if (!id0) {
+            lastError=EACCES;
+            if (undo) recoveryNote(key,r,@"暂缓恢复 · 无法核验进程身份",lastError);
+            continue;
+        }
         if (id0!=[r[@"id"] unsignedLongLongValue]) { finishRecord(key,@"identity"); continue; }
         if (e.band!=SFBackground || e.data!=[r[@"data"] unsignedLongLongValue]) {
             BOOL bandChanged=e.band!=SFBackground;
@@ -100,12 +108,25 @@ static void reconcile(NSArray *chosen) {
             continue;
         }
         observeBand(key,r,e.band,YES);
-        if (!SFEligible(e,YES)) continue;
-        if (![appID(pid) isEqual:r[@"bid"]]) { lastError=EAGAIN; continue; }
-        if ([chosen containsObject:r[@"bid"]]) { confirmed++; continue; }
+        if (!SFEligible(e,YES)) {
+            if (undo) recoveryNote(key,r,stateReason(e.state),0);
+            continue;
+        }
+        if (![appID(pid) isEqual:r[@"bid"]]) {
+            lastError=EAGAIN;
+            if (undo) recoveryNote(key,r,@"暂缓恢复 · 主程序标识无法确认",lastError);
+            continue;
+        }
+        if (!undo) { confirmed++; continue; }
+        unsigned previousAttempts=restoreAttempts;
         if (change(e,id0,YES)) {
             noteRestored(key);
             finishRecord(key,@"restored");
+            if (leases[key]) recoveryNote(key,r,@"已回读原档，恢复记录保存失败",lastError);
+        } else {
+            NSString *why=restoreAttempts==previousAttempts ? @"暂缓恢复 · 写入前复核不符" :
+                didWrite ? @"已调用恢复，回读无法确认" : @"恢复调用被拒绝或失败";
+            recoveryNote(key,r,why,lastError);
         }
     }
 }
@@ -199,6 +220,16 @@ static BOOL due(NSDictionary *prior, NSDictionary *now, double elapsed, BOOL ena
 }
 #ifndef SF_HOST_TEST
 #include "DiagnosticRequest.h"
+static void ensureChannel(const char *event,int *fd,int *token,double *retry) {
+    if (*fd>=0 || tick()<*retry) return;
+    if (*token>=0) { notify_cancel(*token); *token=-1; }
+    int next=-1,handle=-1;
+    if (notify_register_file_descriptor(event,&next,0,&handle)==NOTIFY_STATUS_OK) {
+        if (*retry>0) channelReconnects++;
+        *fd=next; *token=handle;
+    }
+    *retry=tick()+30;
+}
 static NSUInteger selectedCount;
 static NSString *revision;
 static void status(NSString *message, BOOL active, BOOL force, NSString *phase) {
@@ -208,13 +239,14 @@ static void status(NSString *message, BOOL active, BOOL force, NSString *phase) 
     static NSTimeInterval wall;
     NSTimeInterval uptime=NSProcessInfo.processInfo.systemUptime;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
-    NSDictionary *report=@{@"phase":phase,@"result":message,@"build":@"RH9",@"revision":revision ?: @"",
+    NSDictionary *report=@{@"phase":phase,@"result":message,@"build":@"RH10",@"revision":revision ?: @"",
         @"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),
         @"pending":@(leases.count-(NSUInteger)confirmed),@"error":@(lastError),
         @"restoreAttempts":@(restoreAttempts),@"restored":@(restored),@"released":@(released),
         @"uncertain":@(uncertain),@"events":eventLines(),@"active":active ? @YES : @NO};
-    if (!force && !attempted && !restoreAttempts && !released && !restored && !uncertain && !due(previous,report,uptime-saved,active) && fabs((now-wall)-(uptime-saved))<5) return;
+    if (!force && !attempted && !restoreAttempts && !released && !restored && !uncertain && !due(previous,report,uptime-saved,active) && fabs((now-wall)-(uptime-saved))<5) { mergedReceipts++; return; }
     NSMutableDictionary *payload=[report mutableCopy];
+    payload[@"runtime"]=healthReadout(receiptWrites+1);
     payload[@"ts"]=@((long long)now);
     NSArray *next=nil;
     if ([phase isEqual:@"ready"]) {
@@ -246,10 +278,10 @@ int main(int argc, char **argv) {
         if (argc==2 && !strcmp(argv[1],"--diagnose")) return requestSnapshot();
         if (argc==2 && !strcmp(argv[1],"--status")) {
             NSDictionary *r=SFRead(SFStatusPath,0);
-            printf("RH9 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            printf("RH10 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
             if (!r) { puts("暂无服务回执"); return 1; }
-            if (![r[@"build"] isEqual:@"RH9"]) {
-                puts("非 RH9 回执，请检查服务是否已更新"); return 1;
+            if (![r[@"build"] isEqual:@"RH10"]) {
+                puts("非 RH10 回执，请检查服务是否已更新"); return 1;
             }
             if (!SFFresh(r)) { puts("回执过期，服务状态未知"); return 1; }
             if (!SFCountsValid(r)) { puts("回执计数无效"); return 1; }
@@ -261,6 +293,7 @@ int main(int argc, char **argv) {
             printf("restoreAttempts=%u restored=%u\nreleased=%u uncertain=%u\n",
                 [r[@"restoreAttempts"] unsignedIntValue],[r[@"restored"] unsignedIntValue],
                 [r[@"released"] unsignedIntValue],[r[@"uncertain"] unsignedIntValue]);
+            puts(SFRuntimeText(SFRuntime(r)).UTF8String);
             puts(SFEventText(r,6).UTF8String);
             NSString *why=SFReceiptProblem(r,SFRead(SFConfigPath,501));
             if (why) { puts(why.UTF8String); return 1; }
@@ -287,11 +320,12 @@ int main(int argc, char **argv) {
         unsigned stable=0,failures=0;
         NSDictionary *prior=nil;
         signal(SIGTERM,stopService); signal(SIGINT,stopService);
-        int fd=-1,token=0,probe=-1,probeToken=0;
-        if (notify_register_file_descriptor(SFProbeEvent,&probe,0,&probeToken)!=NOTIFY_STATUS_OK) probe=-1;
-        if (notify_register_file_descriptor("com.swapfix.rh071.changed",&fd,0,&token)!=NOTIFY_STATUS_OK) fd=-1;
+        int fd=-1,token=-1,probe=-1,probeToken=-1;
+        double retryProbe=0,retryConfig=0;
         while (!stopping) {
             @autoreleasepool {
+                ensureChannel(SFProbeEvent,&probe,&probeToken,&retryProbe);
+                ensureChannel("com.swapfix.rh071.changed",&fd,&token,&retryConfig);
                 beginCycle();
                 policyCycles++;
                 NSDictionary *raw=SFRead(SFConfigPath,501);
@@ -303,12 +337,17 @@ int main(int argc, char **argv) {
                 enterMode(p,raw);
                 trackSelection(p[@"protect_bids"] ?: @[]);
                 reconcile(chosen);
-                protect(chosen);
+                unsigned long long scansBefore=policyScans;
+                BOOL paused=skipNewWork(enabled);
+                if (!paused) protect(chosen);
+                finishHealthCycle(enabled,paused,lastError);
+                if (pauseSeconds() && !lastError) lastError=pauseError;
                 struct stat configStat;
                 BOOL absent=!p && lstat([SFConfigPath fileSystemRepresentation],&configStat)<0 && errno==ENOENT;
                 NSString *message=journalBlocked ? @"恢复记录损坏，调整已暂停" : !bootID ? @"无法核验开机标识，调整已暂停" :
                     !p ? (absent ? @"尚未保存选择，保护关闭" : @"配置读取或校验失败，保护关闭") :
                     !enabled ? (leases.count ? @"保护关闭，仍有记录待复核" : @"配置已读取，保护关闭") :
+                    pauseSeconds() ? @"连续错误，暂停新调整，继续复核" :
                     (lastError ? @"本轮遇到错误" : confirmed ? @"已回读后台优先级" : @"暂无确认，可逐项检查");
                 BOOL configChanged=![prior isEqual:(p ?: @{})];
                 BOOL changed=configChanged || attempted || restoreAttempts || released || uncertain;
@@ -318,11 +357,16 @@ int main(int argc, char **argv) {
                 int seconds=intervalFor(enabled,leases.count>(NSUInteger)confirmed,fd>=0,changed,&stable);
                 if (fd>=0) seconds=coolingInterval(chosen,seconds);
                 if (fd>=0) seconds=retryInterval(seconds,lastError,configChanged,&failures);
+                BOOL empty=enabled && !leases.count && !changed && !lastError && policyScans>scansBefore;
+                seconds=idleDelay(seconds,empty,fd>=0);
+                int left=(int)pauseSeconds();
+                if (left>0) seconds=MIN(seconds,left);
+                if (probe<0) seconds=MIN(seconds,30);
                 waitCycle(&fd,&probe,seconds);
             }
         }
-        if (probe>=0) notify_cancel(probeToken);
-        if (fd>=0) notify_cancel(token);
+        if (probeToken>=0) notify_cancel(probeToken);
+        if (token>=0) notify_cancel(token);
         beginCycle();
         reviewContext=@"服务停止复核";
         reconcile(@[]);

@@ -51,7 +51,7 @@ int main(void) {
         assert(!final[@"swap_ripe_age"] && !final[@"dry_run"] && !final[@"jetsam"] && !final[@"swap_all_apps"] && !final[@"swap_gb"] && !final[@"respring_request"]);
         assert([SFReadBackup(undo,owner)[@"protect_bids"] isEqual:prior]);
         assert([bytes isEqual:[NSData dataWithContentsOfFile:source]]);
-        NSDictionary *good=@{@"build":@"RH9",@"ts":@(time(NULL)),@"result":@"ready",@"error":@0,
+        NSDictionary *good=@{@"build":@"RH10",@"ts":@(time(NULL)),@"result":@"ready",@"error":@0,
             @"pending":@0,@"revision":SFRevision(final),@"phase":@"ready",@"active":@NO,
             @"selected":@2,@"confirmed":@0,@"attempted":@0,@"restored":@0,@"restoreAttempts":@0,
             @"uncertain":@0,@"released":@0};
@@ -63,6 +63,6 @@ int main(void) {
         assert(SFWrite(cfg,@{@"bad":@YES},0600));
         assert(!SFMigrateList(cfg,undo,owner,SFRead(cfg,owner),candidates,candidates,&err));
         for (NSString *path in @[source,cfg,undo]) unlink(path.fileSystemRepresentation);
-        puts("RH9 0.7.1/2.1.6 migration, filtering, conflicts, backup, fail-closed and receipt tests passed");
+        puts("RH10 0.7.1/2.1.6 migration, filtering, conflicts, backup, fail-closed and receipt tests passed");
     }
 }

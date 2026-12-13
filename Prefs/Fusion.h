@@ -43,14 +43,14 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 3; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    if (section==0) return 4;
+    if (section==0) return 5;
     return section==1 ? 1 : (NSInteger)self.rows.count+1;
 }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
     return @[@"当前系统读数",@"原版偏好对照",@"本次服务 · 最近 12 份回执"][section];
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    return @[@"右上角刷新当前读数。分享只导出本页采样的匿名 JSON，不含名单、旧偏好或原始日志。",
+    return @[@"CPU 时间仅统计服务自身，不能换算耗电量。右上角刷新当前读数。分享只导出本页采样的匿名 JSON，不含名单、旧偏好或原始日志。",
              @"只读显示，不应用旧容量或开关。需要迁移时，请返回首页导入名单。",
              @"时间从服务启动算起。分配变化只统计相邻有效回执，可能遗漏期间的变化。冻结标志无法说明单个 App 的换出量。"][section];
 }
@@ -65,7 +65,7 @@
     cell.detailTextLabel.adjustsFontForContentSizeCategory=YES;
     NSInteger r=index.row;
     if (index.section==0) {
-        cell.textLabel.text=@[@"Swap 容量",@"空间回收",@"整 App 换出",@"设备与服务"][r];
+        cell.textLabel.text=@[@"Swap 容量",@"空间回收",@"整 App 换出",@"设备与服务",@"运行开销与恢复统计"][r];
         if (!r) cell.detailTextLabel.text=SFSwapDescription(self.report[@"swap"]==NSNull.null ? nil:self.report[@"swap"]);
         if (r==1) cell.detailTextLabel.text=@"由系统管理 · 未禁止回收";
         if (r==2) {
@@ -73,6 +73,7 @@
             cell.detailTextLabel.text=whole==NSNull.null ? @"状态未知" : [whole boolValue]?@"系统已开启":@"系统已关闭";
         }
         if (r==3) cell.detailTextLabel.text=SFReportSummary(self.report);
+        if (r==4) cell.detailTextLabel.text=SFRuntimeText(self.report[@"runtime"]);
     } else if (index.section==1) {
         cell.textLabel.text=@"0.7.1 / 2.1.6";
         cell.detailTextLabel.text=self.legacy;

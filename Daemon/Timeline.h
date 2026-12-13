@@ -94,6 +94,20 @@ static void observeBand(NSString *key,NSDictionary *record,int actual,BOOL match
     t[@"read"]=offRead;
     t[@"save"]=offSave;
 }
+// Only log the last recovery check. This is separate from the most recent
+// matching sample and survives a later handoff when the priority changes.
+static void recoveryNote(NSString *key,NSDictionary *r,NSString *reason,int err) {
+    NSMutableDictionary *t=liveTraces[key] ?: newTrace(key,r[@"bid"]);
+    blockedTotal++;
+    t[@"decision"]=err ? [NSString stringWithFormat:@"%@ (errno %d)",reason,err] : reason;
+    t[@"decisionAt"]=wallSecond();
+    t[@"decisionCount"]=@([t[@"decisionCount"] unsignedLongLongValue]+1);
+}
+static NSString *stateReason(uint32_t state) {
+    NSString *why=(state&2)?@"已冻结":(state&0x40)?@"存在系统优先级断言":
+        !(state&1)?@"未挂起":@"存在其他状态标志";
+    return [NSString stringWithFormat:@"暂缓恢复 · %@ (state=0x%02x)",why,state];
+}
 static void noteRestored(NSString *key) {
     NSMutableDictionary *t=liveTraces[key];
     if (t) addBand(t,SFIdle,@"恢复回读");
@@ -110,6 +124,10 @@ static NSString *traceText(NSDictionary *t) {
     for (NSDictionary *row in t[@"samples"])
         [lines addObject:[NSString stringWithFormat:@"%@ %@ %@",SFTimeLabel(row[@"ts"]),row[@"kind"],row[@"band"]]];
     if (t[@"lastMatch"]) [lines addObject:[@"最后匹配 " stringByAppendingString:SFTimeLabel(t[@"lastMatch"])]];
+    if (t[@"begin"] && t[@"matchOffset"])
+        [lines addObject:[NSString stringWithFormat:@"调整到最后匹配 %.1f 秒（采样跨度）",[t[@"matchOffset"] doubleValue]]];
+    if (t[@"decision"]) [lines addObject:[NSString stringWithFormat:@"最近一次恢复受阻 %@ · %@ · 累计 %@ 次",
+        SFTimeLabel(t[@"decisionAt"]),t[@"decision"],t[@"decisionCount"]]];
     if (t[@"save"]) [lines addObject:[@"关闭配置保存时间 " stringByAppendingString:SFTimeLabel(t[@"save"])]];
     if (t[@"read"]) [lines addObject:[@"服务读到关闭 " stringByAppendingString:SFTimeLabel(t[@"read"])]];
     if (t[@"changed"]) {
