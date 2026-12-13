@@ -72,7 +72,7 @@ jobs:
       - name: 上传交付工件
         uses: actions/upload-artifact@v4
         with:
-          name: SwapFix-071-RH2-20F66
+          name: SwapFix-071-RH3-20F66
           path: |
             packages/roothide/*.deb
             packages/roothide/payload.tar.gz

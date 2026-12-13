@@ -19,6 +19,7 @@ static volatile sig_atomic_t stopping;
 static NSMutableDictionary *leases;
 static int lastError;
 static int confirmed;
+static unsigned pathMiss,infoMiss,attempted;
 
 static void stopService(int sig) { (void)sig; stopping=1; }
 static uint64_t uniqueID(int pid) {
@@ -31,7 +32,7 @@ static NSString *appID(int pid);
 #else
 static NSString *appID(int pid) {
     char buf[4096]={0};
-    if (pidpath(pid,buf,sizeof(buf)-1)<=0) return nil;
+    if (pidpath(pid,buf,sizeof(buf)-1)<=0) { pathMiss++; return nil; }
     NSString *path=[NSString stringWithUTF8String:buf];
     if ([path hasPrefix:@"/private/"]) path=[path substringFromIndex:8];
     NSString *prefix=@"/var/containers/Bundle/Application/";
@@ -41,6 +42,7 @@ static NSString *appID(int pid) {
         ![parts[1] hasSuffix:@".app"]) return nil;
     NSString *plist=[path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"Info.plist"];
     NSDictionary *d=[NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:plist] error:NULL];
+    if (!d) { infoMiss++; return nil; }
     if (![path.lastPathComponent isEqual:d[@"CFBundleExecutable"]]) return nil;
     return SFValidID(d[@"CFBundleIdentifier"]) ? d[@"CFBundleIdentifier"] : nil;
 }
@@ -48,6 +50,7 @@ static NSString *appID(int pid) {
 static BOOL current(int pid, SFEntry *e) {
     return memctl(1,pid,0,e,sizeof(*e))==(int)sizeof(*e) && e->pid==pid;
 }
+#include "Diagnostics.h"
 static BOOL persist(NSDictionary *d) {
     if (!SFWrite(SFJournalPath,d,0600)) { lastError=EIO; return NO; }
     leases=[d mutableCopy];
@@ -63,6 +66,7 @@ static BOOL change(SFEntry before, uint64_t identity, BOOL restore) {
     if (!SFEligible(before,restore) || !current(before.pid,&check) ||
         !SFUnchanged(before,check,identity,uniqueID(before.pid))) { lastError=EAGAIN; return NO; }
     SFProperties props={restore ? SFIdle : SFBackground,before.data};
+    if (!restore) attempted++;
     if (memctl(2,before.pid,0,&props,sizeof(props))!=0) { lastError=errno ?: EIO; return NO; }
     if (!current(before.pid,&check) || check.band!=props.band || check.data!=before.data ||
         uniqueID(before.pid)!=identity) { lastError=EAGAIN; return NO; }
@@ -126,22 +130,28 @@ static BOOL validJournal(NSDictionary *d) {
     return YES;
 }
 #ifndef SF_HOST_TEST
+#include "DiagnosticRequest.h"
 static NSUInteger selectedCount;
 static void status(NSString *message) {
     NSDictionary *report=@{@"ts":@((long long)time(NULL)),@"result":message,
-        @"selected":@(selectedCount),@"confirmed":@(confirmed),@"pending":@(leases.count-confirmed),@"error":@(lastError)};
+        @"build":@"RH3",@"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),@"pending":@(leases.count-confirmed),@"error":@(lastError)};
     if (!SFWrite(SFStatusPath,report,0644)) fprintf(stderr,"status write failed\n");
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc==2 && !strcmp(argv[1],"--diagnose")) return requestSnapshot();
         if (argc==2 && !strcmp(argv[1],"--status")) {
             NSDictionary *r=SFRead(SFStatusPath,0);
-            printf("RH2 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            printf("RH3 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
             if (!r) { puts("暂无服务回执"); return 1; }
+            if (![r[@"build"] isEqual:@"RH3"]) {
+                puts("非 RH3 回执，请检查服务是否已更新"); return 1;
+            }
             printf("result=%s\nselected=%d confirmed=%d pending=%d error=%d age=%llds\n",
                 [r[@"result"] UTF8String] ?: "unknown",[r[@"selected"] intValue],
                 [r[@"confirmed"] intValue],[r[@"pending"] intValue],[r[@"error"] intValue],
                 (long long)time(NULL)-[r[@"ts"] longLongValue]);
+            printf("attempted=%u (本轮新调整调用次数)\n",[r[@"attempted"] unsignedIntValue]);
             return 0;
         }
         if (argc!=1 || !SFTarget() || geteuid()!=0) return 0;
@@ -156,11 +166,12 @@ int main(int argc, char **argv) {
         } else if (errno==ENOENT) leases=[NSMutableDictionary dictionary];
         else { status(@"无法读取恢复记录"); return 0; }
         signal(SIGTERM,stopService); signal(SIGINT,stopService);
-        int fd=-1,token=0;
+        int fd=-1,token=0,probe=-1,probeToken=0;
+        if (notify_register_file_descriptor(SFProbeEvent,&probe,0,&probeToken)!=NOTIFY_STATUS_OK) probe=-1;
         if (notify_register_file_descriptor("com.swapfix.rh071.changed",&fd,0,&token)!=NOTIFY_STATUS_OK) fd=-1;
         while (!stopping) {
             @autoreleasepool {
-                lastError=confirmed=0;
+                lastError=confirmed=0; attempted=0;
                 NSDictionary *p=SFConfig(SFRead(SFConfigPath,501));
                 selectedCount=[p[@"protect_bids"] count];
                 BOOL enabled=[p[@"enabled"] boolValue];
@@ -171,23 +182,15 @@ int main(int argc, char **argv) {
                 BOOL absent=!p && lstat([SFConfigPath fileSystemRepresentation],&configStat)<0 && errno==ENOENT;
                 status(!p ? (absent ? @"尚未保存选择，保护关闭" : @"配置读取或校验失败，保护关闭") :
                     !enabled ? @"配置已读取，保护关闭" :
-                    (confirmed ? @"已回读后台优先级" : @"等待符合条件的 App"));
+                    (lastError ? @"本轮遇到错误" : confirmed ? @"已回读后台优先级" : @"暂无确认，可用 --diagnose 采样"));
                 if (stopping) break;
                 int seconds=(chosen.count || leases.count || fd<0) ? 12 : 60;
-                struct pollfd event={fd,POLLIN,0};
-                int result=poll(&event,1,seconds*1000);
-                if (result>0 && (event.revents&POLLIN)) {
-                    uint32_t notification;
-                    if (read(fd,&notification,sizeof(notification))!=(ssize_t)sizeof(notification)) fd=-1;
-                    if (!stopping) sleep(1);
-                } else if (result>0 || (result<0 && errno!=EINTR)) {
-                    fd=-1;
-                    if (!stopping) sleep(3);
-                }
+                waitCycle(&fd,&probe,seconds);
             }
         }
+        if (probe>=0) notify_cancel(probeToken);
         if (fd>=0) notify_cancel(token);
-        lastError=confirmed=0;
+        lastError=confirmed=0; attempted=0;
         reconcile(@[]);
         status(@"服务已停止");
     }

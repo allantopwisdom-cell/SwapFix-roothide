@@ -1,0 +1,61 @@
+// One diagnostic snapshot. No priority writes, history, app names, paths or PIDs
+// in the output. This code never contributes to a scheduling decision.
+static NSString *SFReason(SFEntry e, BOOL tracked) {
+    if (e.state&2) return @"已冻结";
+    if (!(e.state&1)) return @"未挂起";
+    if (e.state&0x40) return @"存在系统优先级断言";
+    if (e.state!=1 && e.state!=5) return @"存在其他状态标志";
+    if (tracked && SFEligible(e,YES)) return @"已有本服务记录，确认数以 --status 为准";
+    if (e.band!=SFIdle) return @"当前不在空闲档";
+    return SFEligible(e,NO) ? @"本次采样符合初筛条件" : @"不符合初筛条件";
+}
+static NSString *SFSnapshot(NSDictionary *config) {
+    NSDictionary *valid=SFConfig(config);
+    if (!valid) return @"未读到有效配置";
+    NSArray *ids=valid[@"protect_bids"];
+    if (!ids.count) return @"未选择 App";
+    SFEntry rows[65536/sizeof(SFEntry)];
+    errno=0;
+    int bytes=memctl(1,0,0,rows,sizeof(rows));
+    if (bytes<0) return [NSString stringWithFormat:@"读取进程状态失败 errno=%d",errno];
+    if (!bytes || bytes>(int)sizeof(rows) || bytes%sizeof(SFEntry))
+        return @"进程状态列表为空或格式不符";
+    NSMutableDictionary *results=[NSMutableDictionary dictionary];
+    pathMiss=infoMiss=0;
+    for (size_t i=0;i<(size_t)bytes/sizeof(SFEntry);i++) {
+        @autoreleasepool {
+            SFEntry e=rows[i];
+            if (e.pid<=1) continue;
+            NSString *bid=appID(e.pid);
+            if (!bid || ![ids containsObject:bid]) continue;
+            if (results[bid]) { results[bid]=@"匹配到多个主进程，结果不确定"; continue; }
+            uint64_t identity=uniqueID(e.pid);
+            if (!identity) { results[bid]=@"无法核验进程身份"; continue; }
+            SFEntry check={0};
+            errno=0;
+            if (!current(e.pid,&check)) {
+                results[bid]=[NSString stringWithFormat:@"无法回读进程状态 errno=%d",errno];
+                continue;
+            }
+            if (!SFUnchanged(e,check,identity,uniqueID(e.pid)) || ![appID(e.pid) isEqual:bid]) {
+                results[bid]=@"采样时进程或状态变化，请稍后复查";
+                continue;
+            }
+            NSDictionary *r=leases[@(e.pid).stringValue];
+            BOOL tracked=[r[@"bid"] isEqual:bid] && identity==[r[@"id"] unsignedLongLongValue] &&
+                e.data==[r[@"data"] unsignedLongLongValue];
+            results[bid]=[NSString stringWithFormat:@"band=%d state=0x%02x %@",e.band,e.state,SFReason(e,tracked)];
+        }
+    }
+    NSMutableArray *lines=[NSMutableArray arrayWithObject:
+        [NSString stringWithFormat:@"RH3 只读采样 · 保护%@ · 已选 %lu",
+            [valid[@"enabled"] boolValue]?@"开启":@"关闭",(unsigned long)ids.count]];
+    NSUInteger index=0;
+    for (NSString *bid in ids) {
+        NSString *result=results[bid] ?: @"未匹配到主程序（可能未运行或无法识别）";
+        [lines addObject:[NSString stringWithFormat:@"#%lu %@",(unsigned long)++index,result]];
+    }
+    if (results.count<ids.count && (pathMiss || infoMiss))
+        [lines addObject:[NSString stringWithFormat:@"全表读取不完整，路径失败 %u，应用信息失败 %u。无法归因到指定 App。",pathMiss,infoMiss]];
+    return [lines componentsJoinedByString:@"\n"];
+}

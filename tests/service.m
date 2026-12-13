@@ -8,7 +8,7 @@ static NSString *journal;
 static SFEntry row;
 static uint64_t identity;
 static int writes;
-static BOOL deny;
+static BOOL deny,readDeny;
 static NSString *appID(int pid) { return pid==42 ? @"org.example.app" : nil; }
 static int fakeInfo(int pid, int flavor, uint64_t arg, void *buf, int size) {
     assert(pid==42 && flavor==17 && size==56);
@@ -18,6 +18,7 @@ static int fakeInfo(int pid, int flavor, uint64_t arg, void *buf, int size) {
 static int fakeMem(uint32_t cmd,int pid,uint32_t flags,void *buf,size_t size) {
     assert(!flags && (!pid || pid==42));
     if (cmd==1) {
+        if (readDeny) { errno=EPERM; return -1; }
         assert(size>=sizeof(row));
         memcpy(buf,&row,sizeof(row));
         return sizeof(row);
@@ -36,10 +37,34 @@ int main(void) {
         memctl=fakeMem; pidinfo=fakeInfo; leases=[NSMutableDictionary dictionary];
         row=(SFEntry){42,0,123,200,1}; identity=99;
         NSArray *selected=@[@"org.example.app"];
+        NSDictionary *off=SFPanelConfig(selected,NO);
+        NSDictionary *on=SFPanelConfig(selected,YES);
+        assert([SFSnapshot(nil) containsString:@"未读到有效配置"]);
+        assert([SFSnapshot(SFPanelConfig(@[],NO)) containsString:@"未选择"]);
+        assert([SFSnapshot(off) containsString:@"保护关闭"]);
+        assert([SFSnapshot(on) containsString:@"符合初筛"]);
+        assert(![SFSnapshot(on) containsString:@"org.example"]);
+        assert([SFSnapshot(SFPanelConfig(@[@"org.example.other"],NO)) containsString:@"未匹配"]);
+        readDeny=YES;
+        assert([SFSnapshot(on) containsString:@"读取进程状态失败"]);
+        readDeny=NO;
+        identity=0;
+        assert([SFSnapshot(on) containsString:@"无法核验"]);
+        identity=99;
+        row.state=0; assert([SFSnapshot(on) containsString:@"未挂起"]);
+        row.state=3; assert([SFSnapshot(on) containsString:@"已冻结"]);
+        row.state=65; assert([SFSnapshot(on) containsString:@"断言"]);
+        row.state=9; assert([SFSnapshot(on) containsString:@"其他状态"]);
+        row.state=1; row.band=30; assert([SFSnapshot(on) containsString:@"不在空闲档"]);
+        row.band=0;
+        assert(!writes && !attempted && !leases.count && !lastError && !confirmed);
+        puts("RH3 read-only diagnostic cases passed, zero policy calls");
         protect(@[]); protect(@[@"org.example.other"]);
         assert(!writes && !leases.count);
         protect(selected);
         assert(writes==1 && row.band==40 && confirmed==1);
+        assert(attempted==1 && [SFSnapshot(on) containsString:@"已有本服务记录"]);
+        assert(writes==1 && confirmed==1 && leases.count==1 && attempted==1);
         leases=[SFRead(journal,getuid()) mutableCopy];
         assert(validJournal(leases) && leases.count==1);
         confirmed=0;

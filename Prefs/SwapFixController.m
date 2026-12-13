@@ -10,7 +10,7 @@
 @implementation SwapFixController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"SwapFix RH2";
+    self.title=@"SwapFix RH3";
     SFPanel *panel=[[SFPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
     [self addChildViewController:panel];
     panel.view.frame=self.view.bounds;
@@ -56,7 +56,7 @@ static NSString *serviceText(void) {
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     return @[@"已分配量会随负载变化。本版不扩容、不禁止回收、不强制整 App 换出。",
              @"只尝试提高已选且挂起的空闲 App 的优先级。系统仍可终止它们。与其他内存调度插件同时使用可能发生冲突。",
-             @"本地备份只包含选择列表。恢复会先关闭保护。\nSwapFix 0.7.1 RH2 · 原作 Gavin小明 · 免费，禁止收费"][section];
+             @"本地备份只包含选择列表。恢复会先关闭保护。\nSwapFix 0.7.1 RH3 · 原作 Gavin小明 · 免费，禁止收费"][section];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];

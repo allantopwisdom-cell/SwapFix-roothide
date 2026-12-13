@@ -15,4 +15,4 @@ if launchctl print "$label" >/dev/null 2>&1; then
     launchctl bootout "$label"
 fi
 launchctl bootstrap system "$path"
-echo '请重新打开设置。后台保护默认关闭。本版不修改 Swap 容量。'
+echo '请完全关闭并重开设置，确认标题为 SwapFix RH3。覆盖升级保留原开关状态。'
