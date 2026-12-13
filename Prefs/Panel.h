@@ -5,7 +5,7 @@ static inline NSDictionary *SFSettings(void) {
     return SFConfig(SFRead(SFConfigPath,501)) ?: @{@"enabled":@NO,@"protect_bids":@[]};
 }
 static inline void SFAlert(UIViewController *vc, NSString *message) {
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"SwapFix RH" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"SwapFix RH4" message:message preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
     [vc presentViewController:a animated:YES completion:nil];
 }
@@ -15,7 +15,7 @@ static inline BOOL SFSave(UIViewController *vc, NSArray *bids, BOOL enabled) {
         return NO;
     }
     NSString *reason=nil;
-    if (!SFSaveSelection(SFConfigPath,501,bids,enabled,&reason)) {
+    if (!SFUpdateList(SFConfigPath,SFUndoPath,501,bids,enabled,&reason)) {
         SFAlert(vc,[@"保存失败。 " stringByAppendingString:reason ?: @"未知原因"]);
         return NO;
     }

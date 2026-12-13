@@ -8,7 +8,8 @@ static NSString *journal;
 static SFEntry row;
 static uint64_t identity;
 static int writes;
-static BOOL deny,readDeny;
+static BOOL deny,readDeny,exited;
+static int lists;
 static NSString *appID(int pid) { return pid==42 ? @"org.example.app" : nil; }
 static int fakeInfo(int pid, int flavor, uint64_t arg, void *buf, int size) {
     assert(pid==42 && flavor==17 && size==56);
@@ -18,6 +19,8 @@ static int fakeInfo(int pid, int flavor, uint64_t arg, void *buf, int size) {
 static int fakeMem(uint32_t cmd,int pid,uint32_t flags,void *buf,size_t size) {
     assert(!flags && (!pid || pid==42));
     if (cmd==1) {
+        if (!pid) lists++;
+        if (pid && exited) { errno=ESRCH; return -1; }
         if (readDeny) { errno=EPERM; return -1; }
         assert(size>=sizeof(row));
         memcpy(buf,&row,sizeof(row));
@@ -34,6 +37,7 @@ static int fakeMem(uint32_t cmd,int pid,uint32_t flags,void *buf,size_t size) {
 int main(void) {
     @autoreleasepool {
         journal=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        bootID=NSUUID.UUID.UUIDString; history=@[];
         memctl=fakeMem; pidinfo=fakeInfo; leases=[NSMutableDictionary dictionary];
         row=(SFEntry){42,0,123,200,1}; identity=99;
         NSArray *selected=@[@"org.example.app"];
@@ -58,35 +62,93 @@ int main(void) {
         row.state=1; row.band=30; assert([SFSnapshot(on) containsString:@"不在空闲档"]);
         row.band=0;
         assert(!writes && !attempted && !leases.count && !lastError && !confirmed);
-        puts("RH3 read-only diagnostic cases passed, zero policy calls");
+        puts("RH4 read-only diagnostic cases passed, zero policy calls");
         protect(@[]); protect(@[@"org.example.other"]);
         assert(!writes && !leases.count);
         protect(selected);
         assert(writes==1 && row.band==40 && confirmed==1);
         assert(attempted==1 && [SFSnapshot(on) containsString:@"已有本服务记录"]);
         assert(writes==1 && confirmed==1 && leases.count==1 && attempted==1);
-        leases=[SFRead(journal,getuid()) mutableCopy];
+        assert(loadCheckpoint(SFRead(journal,getuid())));
+        assert([leases[@"42"][@"phase"] isEqual:@"owned"]);
+        assert([snapshotPayload(on)[@"items"] count]==1);
         assert(validJournal(leases) && leases.count==1);
-        confirmed=0;
-        reconcile(selected);
+        beginCycle();
+        int before=lists;
+        reconcile(selected); protect(selected);
+        assert(lists==before);
         assert(confirmed==1 && writes==1);
-        reconcile(@[]);
-        assert(!leases.count && writes==2 && row.band==0);
+        beginCycle(); reconcile(@[]);
+        assert(!leases.count && writes==2 && row.band==0 && restored==1 && restoreAttempts==1);
+        assert([history[0][@"code"] isEqual:@"restored"]);
+        assert([SFEventText(@{@"events":eventLines()},1) containsString:@"插件已恢复"]);
+        beginCycle();
         deny=YES; protect(selected);
         assert(lastError==EPERM && writes==2);
         reconcile(@[]);
-        deny=NO; protect(selected);
+        deny=NO; beginCycle(); protect(selected);
         identity++;
         reconcile(@[]);
-        assert(!leases.count && writes==3);
-        row.band=0; protect(selected); row.band=100;
+        assert(!leases.count && writes==3 && [history[0][@"code"] isEqual:@"identity"]);
+        beginCycle(); row.band=0; protect(selected); row.band=100;
         reconcile(@[]);
-        assert(!leases.count && writes==4 && row.band==100);
-        row.band=0; row.state=3; protect(selected);
+        assert(!leases.count && writes==4 && row.band==100 && [history[0][@"code"] isEqual:@"external"]);
+        beginCycle(); row.band=0; row.state=3; protect(selected);
         assert(writes==4);
         row.state=1; protect(selected); row.data++;
         reconcile(@[]);
         assert(!leases.count && writes==5);
+        beginCycle();
+        row.band=0; protect(selected);
+        assert(writes==6);
+        NSDictionary *owned=SFRead(journal,getuid());
+        beginCycle(); deny=YES; reconcile(@[]);
+        assert(leases.count && lastError==EPERM && restoreAttempts==1 && !restored);
+        assert(loadCheckpoint(SFRead(journal,getuid())));
+        beginCycle(); deny=NO; reconcile(@[]);
+        assert(writes==7 && !leases.count && restored==1 && row.band==0);
+        beginCycle();
+        assert(loadCheckpoint(owned));
+        row.band=40;
+        bootID=NSUUID.UUID.UUIDString;
+        reconcile(@[]);
+        assert(!leases.count && writes==7 && [history[0][@"code"] isEqual:@"boot"]);
+        NSMutableDictionary *r=[owned[@"records"][@"42"] mutableCopy];
+        r[@"phase"]=@"prepared"; r[@"boot"]=bootID;
+        NSDictionary *prepared=@{@"format":@4,@"records":@{@"42":r},@"events":@[]};
+        assert(loadCheckpoint(prepared));
+        beginCycle(); reconcile(@[]);
+        assert(!leases.count && !confirmed && writes==7 && uncertain==1 && row.band==40);
+        [r removeObjectsForKeys:@[@"phase",@"boot",@"slot"]];
+        assert(loadCheckpoint(@{@"42":r}));
+        beginCycle(); reconcile(@[]);
+        assert(uncertain==1 && !leases.count && writes==7 && row.band==40);
+        assert(!loadCheckpoint(nil));
+        assert(!loadCheckpoint((@{@"format":@4,@"records":@{},@"events":@[@{}]})));
+        assert(!validJournal((@{@"42":@{@"id":@1}})));
+        beginCycle(); row.band=0;
+        journalBlocked=YES; protect(selected); assert(writes==7);
+        journalBlocked=NO; protect(selected); assert(writes==8);
+        exited=YES; reconcile(@[]);
+        assert(!leases.count && writes==8 && [history[0][@"code"] isEqual:@"exited"]);
+        exited=NO;
+        for (int i=0;i<8;i++) {
+            beginCycle(); row.band=0; protect(selected); beginCycle(); reconcile(@[]);
+            assert(!leases.count && row.band==0);
+        }
+        assert(history.count==6 && loadCheckpoint(SFRead(journal,getuid())));
+        assert(![eventLines().description containsString:@"org.example"]);
+        unsigned stable=0;
+        assert(intervalFor(YES,NO,YES,YES,&stable)==12);
+        assert(intervalFor(YES,NO,YES,NO,&stable)==20);
+        assert(intervalFor(YES,NO,YES,NO,&stable)==28);
+        assert(intervalFor(YES,NO,YES,NO,&stable)==36);
+        assert(intervalFor(YES,YES,YES,NO,&stable)==12);
+        assert(intervalFor(NO,NO,YES,NO,&stable)==120);
+        assert(intervalFor(NO,NO,NO,NO,&stable)==12);
+        assert(!due(on,on,36,YES) && due(on,on,60,YES));
+        assert(due(on,off,1,NO) && !due(off,off,60,NO) && due(off,off,120,NO));
+        puts("RH4 checkpoint, restoration, external change, crash, legacy, reboot, bounded history and idle checks passed");
         unlink(journal.fileSystemRepresentation);
         puts("service simulation passed");
     }

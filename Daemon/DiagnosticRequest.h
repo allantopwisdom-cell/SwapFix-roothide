@@ -1,8 +1,5 @@
 // Use a different event from the settings notification. Servicing a diagnostic
 // request must not run protect(), reset the scheduler or update its journal.
-#define SFProbeEvent "com.swapfix.rh071.snapshot.v3"
-#define SFProbeFile jbroot(@"/var/lib/swapfix071/snapshot.plist")
-
 static int requestSnapshot(void) {
     if (!SFTarget()) { puts("机型或系统版本不匹配"); return 1; }
     NSString *old=SFRead(SFProbeFile,0)[@"generation"];
@@ -12,7 +9,7 @@ static int requestSnapshot(void) {
         @autoreleasepool {
             NSDictionary *r=SFRead(SFProbeFile,0);
             NSString *generation=r[@"generation"],*text=r[@"text"];
-            if ([generation isKindOfClass:NSString.class] && ![generation isEqual:old] &&
+            if ([r[@"build"] isEqual:@"RH4"] && [generation isKindOfClass:NSString.class] && ![generation isEqual:old] &&
                 [text isKindOfClass:NSString.class]) {
                 puts(text.UTF8String);
                 return 0;
@@ -47,8 +44,7 @@ static void waitCycle(int *fd, int *probe, int seconds) {
                 NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
                 if (now-lastSnapshot>=2) {
                     lastSnapshot=now;
-                    NSString *text=SFSnapshot(SFRead(SFConfigPath,501));
-                    NSDictionary *r=@{@"text":text,@"generation":NSUUID.UUID.UUIDString};
+                    NSDictionary *r=snapshotPayload(SFRead(SFConfigPath,501));
                     if (!SFWrite(SFProbeFile,r,0644)) fprintf(stderr,"snapshot write failed\n");
                 }
             }

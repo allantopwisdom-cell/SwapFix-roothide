@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <time.h>
+#include <math.h>
 #ifndef SF_HOST_TEST
 #include <notify.h>
 #include <poll.h>
@@ -50,24 +51,19 @@ static NSString *appID(int pid) {
 static BOOL current(int pid, SFEntry *e) {
     return memctl(1,pid,0,e,sizeof(*e))==(int)sizeof(*e) && e->pid==pid;
 }
+#include "Recovery.h"
 #include "Diagnostics.h"
-static BOOL persist(NSDictionary *d) {
-    if (!SFWrite(SFJournalPath,d,0600)) { lastError=EIO; return NO; }
-    leases=[d mutableCopy];
-    return YES;
-}
-static void forget(NSString *key) {
-    NSMutableDictionary *d=[leases mutableCopy];
-    [d removeObjectForKey:key];
-    persist(d);
-}
+static BOOL didWrite;
 static BOOL change(SFEntry before, uint64_t identity, BOOL restore) {
+    didWrite=NO;
     SFEntry check={0};
     if (!SFEligible(before,restore) || !current(before.pid,&check) ||
         !SFUnchanged(before,check,identity,uniqueID(before.pid))) { lastError=EAGAIN; return NO; }
     SFProperties props={restore ? SFIdle : SFBackground,before.data};
-    if (!restore) attempted++;
+    if (restore) restoreAttempts++; else attempted++;
+    errno=0;
     if (memctl(2,before.pid,0,&props,sizeof(props))!=0) { lastError=errno ?: EIO; return NO; }
+    didWrite=YES;
     if (!current(before.pid,&check) || check.band!=props.band || check.data!=before.data ||
         uniqueID(before.pid)!=identity) { lastError=EAGAIN; return NO; }
     return YES;
@@ -75,33 +71,43 @@ static BOOL change(SFEntry before, uint64_t identity, BOOL restore) {
 
 // Only undo changes that still match our saved process identity and observed state.
 static void reconcile(NSArray *chosen) {
+    if (journalBlocked) { lastError=EINVAL; return; }
+    if (!bootID) { lastError=ENOTSUP; return; }
     for (NSString *key in leases.allKeys) {
         NSDictionary *r=leases[key];
+        if (!owns(r)) {
+            finishRecord(key, r[@"boot"] && ![r[@"boot"] isEqual:bootID] ? @"boot" : @"unknown");
+            continue;
+        }
         int pid=key.intValue;
         SFEntry e={0};
         errno=0;
         if (!current(pid,&e)) {
-            if (errno==ESRCH) forget(key);
+            if (errno==ESRCH) finishRecord(key,@"exited");
             else lastError=errno ?: EIO;
             continue;
         }
         uint64_t id0=uniqueID(pid);
         if (!id0) { lastError=EACCES; continue; }
-        if (id0!=[r[@"id"] unsignedLongLongValue] || e.band!=SFBackground ||
-            e.data!=[r[@"data"] unsignedLongLongValue]) { forget(key); continue; }
+        if (id0!=[r[@"id"] unsignedLongLongValue]) { finishRecord(key,@"identity"); continue; }
+        if (e.band!=SFBackground || e.data!=[r[@"data"] unsignedLongLongValue]) {
+            finishRecord(key,@"external"); continue;
+        }
         if (!SFEligible(e,YES)) continue;
         if (![appID(pid) isEqual:r[@"bid"]]) { lastError=EAGAIN; continue; }
         if ([chosen containsObject:r[@"bid"]]) { confirmed++; continue; }
-        if (change(e,id0,YES)) forget(key);
+        if (change(e,id0,YES)) finishRecord(key,@"restored");
     }
 }
 static void protect(NSArray *chosen) {
-    if (!chosen.count || leases.count>=SFMaxApps || stopping) return;
-    SFEntry rows[65536/sizeof(SFEntry)];
-    int bytes=memctl(1,0,0,rows,sizeof(rows));
-    if (bytes<0 || bytes>(int)sizeof(rows) || bytes%sizeof(SFEntry)) { lastError=errno ?: EINVAL; return; }
+    if (!chosen.count || leases.count>=SFMaxApps || stopping || journalBlocked || !bootID || lastError || released || uncertain) return;
     NSMutableSet *wanted=[NSMutableSet setWithArray:chosen];
     for (NSDictionary *r in leases.allValues) [wanted removeObject:r[@"bid"]];
+    if (!wanted.count) return;
+    SFEntry rows[65536/sizeof(SFEntry)];
+    errno=0;
+    int bytes=memctl(1,0,0,rows,sizeof(rows));
+    if (bytes<=0 || bytes>(int)sizeof(rows) || bytes%sizeof(SFEntry)) { lastError=errno ?: EINVAL; return; }
     for (size_t i=0;i<(size_t)bytes/sizeof(SFEntry) && wanted.count && !stopping;i++) {
         SFEntry e=rows[i];
         if (!SFEligible(e,NO) || leases.count>=SFMaxApps) continue;
@@ -112,67 +118,113 @@ static void protect(NSArray *chosen) {
         NSString *bid=appID(e.pid);
         if (!bid || ![wanted containsObject:bid]) continue;
         NSMutableDictionary *next=[leases mutableCopy];
-        next[key]=@{@"bid":bid,@"id":@(id0),@"data":@(e.data)};
+        NSMutableDictionary *record=[@{@"bid":bid,@"id":@(id0),@"data":@(e.data),
+            @"phase":@"prepared",@"slot":@([chosen indexOfObject:bid]+1),@"boot":bootID} mutableCopy];
+        next[key]=[record copy];
         if (!persist(next)) return;
-        if (change(e,id0,NO)) confirmed++;
+        if (stopping) { finishRecord(key,@"rejected"); return; }
+        if (change(e,id0,NO)) {
+            record[@"phase"]=@"owned";
+            next[key]=[record copy];
+            if (!persist(next)) {
+                // In-memory ownership is known. Try to undo only the same verified change.
+                SFEntry now={0};
+                if (current(e.pid,&now) && now.data==e.data && [appID(e.pid) isEqual:bid] &&
+                    change(now,id0,YES)) finishRecord(key,@"restored");
+                lastError=EIO;
+                return;
+            }
+            confirmed++;
+        } else {
+            finishRecord(key,didWrite ? @"unverified" : @"rejected");
+            if (lastError==EIO) return;
+        }
         [wanted removeObject:bid];
     }
 }
-static BOOL validJournal(NSDictionary *d) {
-    if (!d || d.count>SFMaxApps) return NO;
-    for (NSString *key in d) {
-        NSDictionary *r=d[key];
-        if (key.intValue<=1 || ![key isEqual:@(key.intValue).stringValue] ||
-            ![r isKindOfClass:NSDictionary.class] || !SFValidID(r[@"bid"]) ||
-            ![r[@"id"] isKindOfClass:NSNumber.class] || ![r[@"id"] unsignedLongLongValue] ||
-            ![r[@"data"] isKindOfClass:NSNumber.class]) return NO;
-    }
-    return YES;
+static void beginCycle(void) {
+    lastError=confirmed=0;
+    attempted=restoreAttempts=restored=released=uncertain=0;
+}
+static int intervalFor(BOOL enabled, BOOL outstanding, BOOL canWake, BOOL changed, unsigned *stable) {
+    if (!canWake || outstanding || changed) *stable=0;
+    if (!canWake || outstanding) return 12;
+    if (!enabled) return 120;
+    unsigned level=*stable;
+    if (*stable<3) (*stable)++;
+    return 12+level*8;
+}
+static BOOL due(NSDictionary *prior, NSDictionary *now, double elapsed, BOOL enabled) {
+    return !prior || ![prior isEqual:now] || elapsed<0 || elapsed>=(enabled?60:120);
 }
 #ifndef SF_HOST_TEST
 #include "DiagnosticRequest.h"
 static NSUInteger selectedCount;
-static void status(NSString *message) {
-    NSDictionary *report=@{@"ts":@((long long)time(NULL)),@"result":message,
-        @"build":@"RH3",@"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),@"pending":@(leases.count-confirmed),@"error":@(lastError)};
-    if (!SFWrite(SFStatusPath,report,0644)) fprintf(stderr,"status write failed\n");
+static NSString *revision;
+static void status(NSString *message, BOOL active, BOOL force) {
+    static NSDictionary *previous;
+    static NSTimeInterval saved;
+    static NSTimeInterval wall;
+    NSTimeInterval uptime=NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval now=NSDate.date.timeIntervalSince1970;
+    NSDictionary *report=@{@"result":message,@"build":@"RH4",@"revision":revision ?: @"",
+        @"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),
+        @"pending":@(leases.count-(NSUInteger)confirmed),@"error":@(lastError),
+        @"restoreAttempts":@(restoreAttempts),@"restored":@(restored),@"released":@(released),
+        @"uncertain":@(uncertain),@"events":eventLines(),@"active":active ? @YES : @NO};
+    if (!force && !due(previous,report,uptime-saved,active) && fabs((now-wall)-(uptime-saved))<5) return;
+    NSMutableDictionary *payload=[report mutableCopy];
+    payload[@"ts"]=@((long long)now);
+    if (!SFWrite(SFStatusPath,payload,0644)) { fprintf(stderr,"status write failed\n"); return; }
+    previous=report; saved=uptime; wall=now;
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc==2 && !strcmp(argv[1],"--diagnose")) return requestSnapshot();
         if (argc==2 && !strcmp(argv[1],"--status")) {
             NSDictionary *r=SFRead(SFStatusPath,0);
-            printf("RH3 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            printf("RH4 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
             if (!r) { puts("暂无服务回执"); return 1; }
-            if (![r[@"build"] isEqual:@"RH3"]) {
-                puts("非 RH3 回执，请检查服务是否已更新"); return 1;
+            if (![r[@"build"] isEqual:@"RH4"]) {
+                puts("非 RH4 回执，请检查服务是否已更新"); return 1;
             }
+            if (!SFFresh(r)) { puts("回执过期，服务状态未知"); return 1; }
             printf("result=%s\nselected=%d confirmed=%d pending=%d error=%d age=%llds\n",
                 [r[@"result"] UTF8String] ?: "unknown",[r[@"selected"] intValue],
                 [r[@"confirmed"] intValue],[r[@"pending"] intValue],[r[@"error"] intValue],
                 (long long)time(NULL)-[r[@"ts"] longLongValue]);
             printf("attempted=%u (本轮新调整调用次数)\n",[r[@"attempted"] unsignedIntValue]);
+            printf("restoreAttempts=%u restored=%u released=%u uncertain=%u\n",
+                [r[@"restoreAttempts"] unsignedIntValue],[r[@"restored"] unsignedIntValue],
+                [r[@"released"] unsignedIntValue],[r[@"uncertain"] unsignedIntValue]);
+            puts(SFEventText(r,3).UTF8String);
             return 0;
         }
         if (argc!=1 || !SFTarget() || geteuid()!=0) return 0;
         memctl=(MemFn)dlsym(RTLD_DEFAULT,"memorystatus_control");
         pidpath=(PathFn)dlsym(RTLD_DEFAULT,"proc_pidpath");
         pidinfo=(InfoFn)dlsym(RTLD_DEFAULT,"proc_pidinfo");
-        if (!memctl || !pidpath || !pidinfo) { status(@"系统接口不可用"); return 0; }
+        if (!memctl || !pidpath || !pidinfo) { lastError=ENOTSUP; status(@"系统接口不可用",NO,YES); return 0; }
+        char boot[64]={0}; size_t n=sizeof(boot)-1;
+        if (!sysctlbyname("kern.bootsessionuuid",boot,&n,NULL,0) && boot[0])
+            bootID=[[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:boot]].UUIDString;
+        leases=[NSMutableDictionary dictionary]; history=@[];
         struct stat st;
-        if (lstat([SFJournalPath fileSystemRepresentation],&st)==0) {
-            leases=[SFRead(SFJournalPath,0) mutableCopy];
-            if (!validJournal(leases)) { status(@"恢复记录异常，服务暂停"); return 0; }
-        } else if (errno==ENOENT) leases=[NSMutableDictionary dictionary];
-        else { status(@"无法读取恢复记录"); return 0; }
+        if (lstat([SFJournalPath fileSystemRepresentation],&st)==0)
+            journalBlocked=!loadCheckpoint(SFRead(SFJournalPath,0));
+        else if (errno!=ENOENT) journalBlocked=YES;
+        unsigned stable=0;
+        NSDictionary *prior=nil;
         signal(SIGTERM,stopService); signal(SIGINT,stopService);
         int fd=-1,token=0,probe=-1,probeToken=0;
         if (notify_register_file_descriptor(SFProbeEvent,&probe,0,&probeToken)!=NOTIFY_STATUS_OK) probe=-1;
         if (notify_register_file_descriptor("com.swapfix.rh071.changed",&fd,0,&token)!=NOTIFY_STATUS_OK) fd=-1;
         while (!stopping) {
             @autoreleasepool {
-                lastError=confirmed=0; attempted=0;
-                NSDictionary *p=SFConfig(SFRead(SFConfigPath,501));
+                beginCycle();
+                NSDictionary *raw=SFRead(SFConfigPath,501);
+                NSDictionary *p=SFConfig(raw);
+                revision=SFRevision(raw);
                 selectedCount=[p[@"protect_bids"] count];
                 BOOL enabled=[p[@"enabled"] boolValue];
                 NSArray *chosen=enabled ? p[@"protect_bids"] : @[];
@@ -180,19 +232,23 @@ int main(int argc, char **argv) {
                 protect(chosen);
                 struct stat configStat;
                 BOOL absent=!p && lstat([SFConfigPath fileSystemRepresentation],&configStat)<0 && errno==ENOENT;
-                status(!p ? (absent ? @"尚未保存选择，保护关闭" : @"配置读取或校验失败，保护关闭") :
-                    !enabled ? @"配置已读取，保护关闭" :
-                    (lastError ? @"本轮遇到错误" : confirmed ? @"已回读后台优先级" : @"暂无确认，可用 --diagnose 采样"));
+                NSString *message=journalBlocked ? @"恢复记录损坏，调整已暂停" : !bootID ? @"无法核验开机标识，调整已暂停" :
+                    !p ? (absent ? @"尚未保存选择，保护关闭" : @"配置读取或校验失败，保护关闭") :
+                    !enabled ? (leases.count ? @"保护关闭，仍有记录待复核" : @"配置已读取，保护关闭") :
+                    (lastError ? @"本轮遇到错误" : confirmed ? @"已回读后台优先级" : @"暂无确认，可逐项检查");
+                BOOL changed=![prior isEqual:(p ?: @{})] || attempted || restoreAttempts || released || uncertain;
+                prior=p ?: @{};
+                status(message,enabled || leases.count,NO);
                 if (stopping) break;
-                int seconds=(chosen.count || leases.count || fd<0) ? 12 : 60;
+                int seconds=intervalFor(enabled,leases.count>(NSUInteger)confirmed,fd>=0,changed,&stable);
                 waitCycle(&fd,&probe,seconds);
             }
         }
         if (probe>=0) notify_cancel(probeToken);
         if (fd>=0) notify_cancel(token);
-        lastError=confirmed=0; attempted=0;
+        beginCycle();
         reconcile(@[]);
-        status(@"服务已停止");
+        status(@"服务已停止",NO,YES);
     }
     return 0;
 }

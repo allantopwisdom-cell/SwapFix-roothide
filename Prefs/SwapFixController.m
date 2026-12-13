@@ -4,13 +4,18 @@
 @end
 @interface SFPanel : UITableViewController
 @property(nonatomic,strong) NSTimer *refreshTimer;
+@property(nonatomic,copy) NSArray *ids;
+@property(nonatomic,copy) NSArray *results;
+@property(nonatomic,copy) NSString *sampleNote;
+@property(nonatomic) BOOL checking;
+@property(nonatomic) NSUInteger sequence;
 @end
 @interface SwapFixController : PSViewController
 @end
 @implementation SwapFixController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"SwapFix RH3";
+    self.title=@"SwapFix RH4";
     SFPanel *panel=[[SFPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
     [self addChildViewController:panel];
     panel.view.frame=self.view.bounds;
@@ -23,7 +28,7 @@ static NSString *serviceText(void) {
     NSDictionary *s=SFRead(SFStatusPath,0);
     if (![s[@"ts"] isKindOfClass:NSNumber.class] || ![s[@"result"] isKindOfClass:NSString.class]) return @"暂无服务回执，请检查安装结果";
     NSTimeInterval age=NSDate.date.timeIntervalSince1970-[s[@"ts"] doubleValue];
-    if (age<0 || age>90) return @"回执已过期，服务状态未知";
+    if (!SFFresh(s)) return @"回执已过期，服务状态未知";
     return [NSString stringWithFormat:@"%@\n已读取 %@ 个 · 已确认 %@ 个 · 待复核 %@ 个\n%.0f 秒前%@",
         s[@"result"],s[@"selected"] ?: @"—",s[@"confirmed"],s[@"pending"],age,
         [s[@"error"] intValue] ? [NSString stringWithFormat:@"\n系统返回错误 %@",s[@"error"]] : @""];
@@ -31,6 +36,11 @@ static NSString *serviceText(void) {
 @implementation SFPanel
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.sequence++;
+    self.checking=NO;
+    self.results=nil;
+    self.sampleNote=nil;
+    self.ids=SFSettings()[@"protect_bids"];
     [self.tableView reloadData];
     [self.refreshTimer invalidate];
     __weak typeof(self) weakSelf=self;
@@ -45,74 +55,161 @@ static NSString *serviceText(void) {
 }
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    self.sequence++;
     [self.refreshTimer invalidate];
     self.refreshTimer=nil;
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return SFTarget()?3:1; }
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return section==0?3:2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return SFTarget()?4:1; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    if (section==0) return 4;
+    if (section==1) return 2;
+    if (section==2) return 1+self.ids.count;
+    return 3;
+}
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section {
-    return @[@"系统实测",@"后台保护测试",@"配置管理"][section];
+    return @[@"系统实测",@"后台保护测试",@"逐项检查",@"名单备份与恢复"][section];
 }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    return @[@"已分配量会随负载变化。本版不扩容、不禁止回收、不强制整 App 换出。",
-             @"只尝试提高已选且挂起的空闲 App 的优先级。系统仍可终止它们。与其他内存调度插件同时使用可能发生冲突。",
-             @"本地备份只包含选择列表。恢复会先关闭保护。\nSwapFix 0.7.1 RH3 · 原作 Gavin小明 · 免费，禁止收费"][section];
+    return @[@"恢复记录使用调整当时的名单序号。Swap 分配量随负载变化，本版不扩容或强制换出。",
+             @"仅尝试调整已选且挂起的空闲主程序。系统仍可终止它们。",
+             @"仅在点击时读取，保护关闭时也可检查。序号按选择顺序排列。采样与周期回执时间可能不同。",
+             @"更改名单前自动保留上一份。手动备份独立保存。恢复名单会关闭保护，不会自动开启。\nSwapFix 0.7.1 RH4 · 原作 Gavin小明 · 免费，禁止收费"][section];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.detailTextLabel.numberOfLines=0;
+    cell.textLabel.numberOfLines=0;
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
     NSInteger r=index.row;
     if (index.section==0) {
-        cell.textLabel.text=@[@"Swap",@"整 App 换出",@"服务回执"][r];
+        cell.textLabel.text=@[@"Swap",@"整 App 换出",@"服务回执",@"最近恢复与异常"][r];
         if (!r) cell.detailTextLabel.text=SFSwapText();
         if (r==1) {
             uint32_t v=0; size_t n=sizeof(v);
             cell.detailTextLabel.text=(sysctlbyname("kern.memorystatus_swap_all_apps",&v,&n,NULL,0)||n!=sizeof(v)||v>1) ? @"系统未提供有效数值" : (v ? @"系统已开启" : @"系统已关闭");
         }
         if (r==2) cell.detailTextLabel.text=SFTarget()?serviceText():@"仅支持 iPhone15,3 · 20F66";
+        if (r==3) {
+            NSDictionary *s=SFRead(SFStatusPath,0);
+            cell.detailTextLabel.text=SFFresh(s)?SFEventText(s,3):@"等待 RH4 回执";
+        }
     } else if (index.section==1) {
-        NSDictionary *p=SFSettings();
-        NSArray *ids=p[@"protect_bids"];
         if (!r) {
             cell.textLabel.text=@"允许调整优先级";
             UISwitch *sw=[UISwitch new];
-            sw.on=[p[@"enabled"] boolValue];
-            sw.enabled=ids.count>0;
+            sw.on=[SFSettings()[@"enabled"] boolValue];
+            sw.enabled=self.ids.count>0;
             [sw addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView=sw;
         } else {
-            cell.textLabel.text=[NSString stringWithFormat:@"选择 App（%lu / 3）",(unsigned long)ids.count];
+            cell.textLabel.text=[NSString stringWithFormat:@"选择 App（%lu / 3）",(unsigned long)self.ids.count];
             cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
             cell.selectionStyle=UITableViewCellSelectionStyleDefault;
         }
+    } else if (index.section==2) {
+        if (r==0) {
+            cell.textLabel.text=self.checking?@"正在检查…":@"读取当前状态";
+            cell.detailTextLabel.text=self.ids.count ? self.sampleNote : @"请先选择 App";
+            cell.textLabel.textColor=(self.ids.count && !self.checking)?UIColor.systemBlueColor:UIColor.secondaryLabelColor;
+            cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+        } else if ((NSUInteger)r<=self.ids.count) {
+            cell.textLabel.text=[NSString stringWithFormat:@"#%ld  %@",(long)r,self.ids[r-1]];
+            cell.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+            cell.detailTextLabel.text=(NSUInteger)r<=self.results.count?self.results[r-1]:@"尚未采样";
+        }
     } else {
-        cell.textLabel.text=r?@"恢复选择并关闭保护":@"备份当前选择";
+        cell.textLabel.text=@[@"备份当前名单",@"恢复手动备份",@"恢复上一次名单"][r];
+        if (r) {
+            NSDictionary *raw=SFReadBackup(r==1?SFBackupPath:SFUndoPath,501);
+            cell.detailTextLabel.text=raw ? [NSString stringWithFormat:@"%@ · %lu 个 App",SFTimeLabel(raw[@"savedAt"]),(unsigned long)[raw[@"protect_bids"] count]] : @"暂无有效备份";
+        }
         cell.textLabel.textColor=UIColor.systemBlueColor;
         cell.selectionStyle=UITableViewCellSelectionStyleDefault;
     }
     return cell;
 }
+- (void)resetSample {
+    self.sequence++;
+    self.checking=NO;
+    self.results=nil;
+    self.sampleNote=nil;
+}
 - (void)toggle:(UISwitch *)sw {
-    if (!SFSave(self,SFSettings()[@"protect_bids"],sw.on)) sw.on=!sw.on;
+    if (!SFSave(self,self.ids,sw.on)) { sw.on=!sw.on; return; }
+    [self resetSample];
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
+}
+- (void)sample {
+    if (self.checking || !self.ids.count) return;
+    [self resetSample];
+    self.checking=YES;
+    NSUInteger seq=self.sequence;
+    NSArray *ids=self.ids;
+    NSString *revision=SFRevision(SFRead(SFConfigPath,501));
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
+    __weak typeof(self) weakSelf=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        NSString *old=SFRead(SFProbeFile,0)[@"generation"];
+        NSString *note=@"5 秒内未收到回执，请稍后重试";
+        NSArray *items=nil;
+        if (notify_post(SFProbeEvent)!=NOTIFY_STATUS_OK) note=@"采样通知发送失败";
+        else for (int i=0;i<25;i++) {
+            usleep(200000);
+            NSDictionary *r=SFRead(SFProbeFile,0);
+            if (![r[@"build"] isEqual:@"RH4"] || !r[@"generation"] || [old isEqual:r[@"generation"]]) continue;
+            NSDictionary *now=SFRead(SFConfigPath,501);
+            if (![revision isEqual:r[@"revision"]] || ![revision isEqual:SFRevision(now)] ||
+                ![SFConfig(now)[@"protect_bids"] isEqual:ids]) {
+                note=@"名单已变化，请重新打开页面"; break;
+            }
+            NSArray *rows=r[@"items"];
+            if (![rows isKindOfClass:NSArray.class] || rows.count!=ids.count) {
+                note=r[@"text"] ?: @"诊断数据不完整"; break;
+            }
+            BOOL valid=YES;
+            for (id line in rows) if (![line isKindOfClass:NSString.class]) valid=NO;
+            if (valid) {
+                items=rows;
+                note=[@"采样时间 " stringByAppendingString:SFTimeLabel(@((long long)NSDate.date.timeIntervalSince1970))];
+            } else note=@"诊断格式异常";
+            break;
+        }
+        dispatch_async(dispatch_get_main_queue(),^{
+            SFPanel *panel=weakSelf;
+            if (!panel || panel.sequence!=seq) return;
+            panel.results=items;
+            panel.sampleNote=note;
+            panel.checking=NO;
+            [panel.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
+        });
+    });
 }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
     [table deselectRowAtIndexPath:index animated:YES];
     if (index.section==1 && index.row==1)
         [self.navigationController pushViewController:[[SwapFixAppPicker alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
-    if (index.section!=2) return;
-    BOOL restore=index.row==1;
-    NSDictionary *d=SFConfig(SFRead(restore?SFBackupPath:SFConfigPath,501));
-    if (!d) { SFAlert(self,restore?@"没有有效的备份。":@"请先选择 App，确认配置已保存。"); return; }
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:restore?@"覆盖当前选择并关闭保护？":@"覆盖本地备份？" message:[d[@"protect_bids"] componentsJoinedByString:@"\n"] preferredStyle:UIAlertControllerStyleAlert];
+    if (index.section==2 && !index.row) [self sample];
+    if (index.section!=3) return;
+    BOOL restore=index.row!=0;
+    NSString *path=index.row==2?SFUndoPath:SFBackupPath;
+    NSDictionary *d=restore?SFReadBackup(path,501):SFConfig(SFRead(SFConfigPath,501));
+    if (!d) { SFAlert(self,restore?@"没有有效的备份。":@"请先选择 App。"); return; }
+    NSArray *ids=d[@"protect_bids"];
+    NSString *preview=ids.count ? [ids componentsJoinedByString:@"\n"] : @"空名单，将清空选择";
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:restore?@"恢复名单并关闭保护？":@"覆盖手动备份？" message:preview preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         if (restore) {
-            if (SFSave(self,d[@"protect_bids"],NO)) [self.tableView reloadData];
+            if (SFSave(self,ids,NO)) {
+                [self resetSample];
+                self.ids=SFSettings()[@"protect_bids"];
+                [self.tableView reloadData];
+            }
         } else {
             NSString *reason=nil;
-            BOOL ok=SFSaveSelection(SFBackupPath,501,d[@"protect_bids"],NO,&reason);
-            SFAlert(self,ok ? @"已保存并回读本地备份。" : reason);
+            BOOL ok=SFBackup(SFBackupPath,501,ids,&reason);
+            [self.tableView reloadData];
+            SFAlert(self,ok ? @"已保存并回读手动备份。" : reason);
         }
     }]];
     [self presentViewController:a animated:YES completion:nil];

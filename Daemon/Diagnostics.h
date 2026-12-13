@@ -2,14 +2,14 @@
 // in the output. This code never contributes to a scheduling decision.
 static NSString *SFReason(SFEntry e, BOOL tracked) {
     if (e.state&2) return @"已冻结";
-    if (!(e.state&1)) return @"未挂起";
+    if (!(e.state&1)) return (e.state&0x40) ? @"未挂起，存在优先级断言" : @"未挂起";
     if (e.state&0x40) return @"存在系统优先级断言";
     if (e.state!=1 && e.state!=5) return @"存在其他状态标志";
-    if (tracked && SFEligible(e,YES)) return @"已有本服务记录，确认数以 --status 为准";
+    if (tracked && SFEligible(e,YES)) return @"已有本服务记录，当前档位已核对";
     if (e.band!=SFIdle) return @"当前不在空闲档";
     return SFEligible(e,NO) ? @"本次采样符合初筛条件" : @"不符合初筛条件";
 }
-static NSString *SFSnapshot(NSDictionary *config) {
+static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
     NSDictionary *valid=SFConfig(config);
     if (!valid) return @"未读到有效配置";
     NSArray *ids=valid[@"protect_bids"];
@@ -42,20 +42,35 @@ static NSString *SFSnapshot(NSDictionary *config) {
                 continue;
             }
             NSDictionary *r=leases[@(e.pid).stringValue];
-            BOOL tracked=[r[@"bid"] isEqual:bid] && identity==[r[@"id"] unsignedLongLongValue] &&
+            BOOL tracked=owns(r) && [r[@"bid"] isEqual:bid] && identity==[r[@"id"] unsignedLongLongValue] &&
                 e.data==[r[@"data"] unsignedLongLongValue];
-            results[bid]=[NSString stringWithFormat:@"band=%d state=0x%02x %@",e.band,e.state,SFReason(e,tracked)];
+            NSString *why=SFReason(e,tracked);
+            if (tracked && !SFEligible(e,YES)) why=[@"待复核 · " stringByAppendingString:why];
+            if (![valid[@"enabled"] boolValue]) why=[@"保护关闭 · " stringByAppendingString:why];
+            else if (journalBlocked || !bootID) why=[@"调整暂停 · " stringByAppendingString:why];
+            results[bid]=[NSString stringWithFormat:@"band=%d state=0x%02x %@",e.band,e.state,why];
         }
     }
     NSMutableArray *lines=[NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"RH3 只读采样 · 保护%@ · 已选 %lu",
+        [NSString stringWithFormat:@"RH4 只读采样 · 保护%@ · 已选 %lu",
             [valid[@"enabled"] boolValue]?@"开启":@"关闭",(unsigned long)ids.count]];
     NSUInteger index=0;
     for (NSString *bid in ids) {
         NSString *result=results[bid] ?: @"未匹配到主程序（可能未运行或无法识别）";
+        [details addObject:result];
         [lines addObject:[NSString stringWithFormat:@"#%lu %@",(unsigned long)++index,result]];
     }
     if (results.count<ids.count && (pathMiss || infoMiss))
         [lines addObject:[NSString stringWithFormat:@"全表读取不完整，路径失败 %u，应用信息失败 %u。无法归因到指定 App。",pathMiss,infoMiss]];
     return [lines componentsJoinedByString:@"\n"];
+}
+
+#ifdef SF_HOST_TEST
+static NSString *SFSnapshot(NSDictionary *config) { return SFDescribe(config,nil); }
+#endif
+static NSDictionary *snapshotPayload(NSDictionary *raw) {
+    NSMutableArray *items=[NSMutableArray array];
+    NSString *text=SFDescribe(raw,items);
+    return @{@"text":text,@"items":items,@"revision":SFRevision(raw),
+             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH4"};
 }

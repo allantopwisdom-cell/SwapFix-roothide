@@ -48,7 +48,30 @@ int main(void) {
         assert(!SFSaveSelection([file stringByAppendingPathComponent:@"bad"],owner,ids,NO,&reason));
         assert([reason containsString:@"errno"]);
         unlink(file.fileSystemRepresentation);
+        NSString *undo=[backup stringByAppendingString:@".undo"];
+        assert(SFReadBackup(backup,owner)); // legacy format
+        assert(SFUpdateList(file,undo,owner,ids,NO,&reason));
+        NSString *first=SFRevision(SFRead(file,owner));
+        assert(first.length);
+        assert(SFUpdateList(file,undo,owner,ids,NO,&reason));
+        assert([first isEqual:SFRevision(SFRead(file,owner))]);
+        assert(SFBackup(backup,owner,ids,&reason));
+        assert(SFReadBackup(backup,owner)[@"savedAt"]);
+        NSArray *newList=@[@"org.example.b",@"org.example.a"];
+        assert(SFUpdateList(file,undo,owner,newList,YES,&reason));
+        assert([SFReadBackup(undo,owner)[@"protect_bids"] isEqual:ids]);
+        assert(![first isEqual:SFRevision(SFRead(file,owner))]);
+        assert(SFUpdateList(file,undo,owner,SFReadBackup(backup,owner)[@"protect_bids"],NO,&reason));
+        assert(![SFRead(file,owner)[@"enabled"] boolValue]);
+        assert([SFReadBackup(undo,owner)[@"protect_bids"] isEqual:newList]);
+        assert(SFWrite(backup,d,0600) && !SFReadBackup(backup,owner));
+        assert(SFWrite(backup,(@{@"enabled":@NO,@"backupVersion":@99,@"protect_bids":ids}),0600));
+        assert(!SFReadBackup(backup,owner));
+        assert(!SFReadBackup(undo,owner+1));
+        unlink(undo.fileSystemRepresentation);
+        unlink(file.fileSystemRepresentation);
         unlink(backup.fileSystemRepresentation);
+        puts("RH4 backup, previous list, disabled restore, stale version and unchanged write checks passed");
         puts("RH2 selection, toggle, clear, backup, restore and error cases passed");
         puts("configuration tests passed");
     }

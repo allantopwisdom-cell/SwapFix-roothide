@@ -11,6 +11,9 @@
 #include <roothide.h>
 #define SFConfigPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.plist")
 #define SFBackupPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.backup.plist")
+#define SFUndoPath jbroot(@"/var/mobile/Library/Preferences/com.swapfix.rh071.previous.plist")
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v4"
+#define SFProbeFile jbroot(@"/var/lib/swapfix071/snapshot.plist")
 #define SFStatusPath jbroot(@"/var/lib/swapfix071/status.plist")
 #define SFJournalPath jbroot(@"/var/lib/swapfix071/leases.plist")
 #endif
@@ -56,9 +59,15 @@ static inline NSDictionary *SFRead(NSString *path, uid_t owner) {
     if (fstat(fd,&s) || !S_ISREG(s.st_mode) || s.st_uid!=owner || s.st_size<1 ||
         s.st_size>16384 || s.st_nlink!=1 || (s.st_mode&0022)) { close(fd); return nil; }
     NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)s.st_size];
-    ssize_t n=read(fd,data.mutableBytes,data.length);
+    size_t off=0;
+    while (off<data.length) {
+        ssize_t n=read(fd,(uint8_t *)data.mutableBytes+off,data.length-off);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) break;
+        off+=(size_t)n;
+    }
     close(fd);
-    if (n!=s.st_size) return nil;
+    if (off!=data.length) return nil;
     id obj=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
     return [obj isKindOfClass:NSDictionary.class] ? obj : nil;
 }
@@ -103,8 +112,10 @@ static inline BOOL SFSaveSelection(NSString *path, uid_t owner, NSArray *ids, BO
     NSDictionary *d=SFPanelConfig(ids,enabled);
     if (!d) return SFWriteError(reason,@"选择列表校验失败，请检查 App 数量或标识",0);
     if (geteuid()!=owner) return SFWriteError(reason,@"设置进程的用户身份与配置属主不一致",0);
-    if (!SFWriteChecked(path,d,0600,reason)) return NO;
-    if (![SFConfig(SFRead(path,owner)) isEqual:d])
+    NSMutableDictionary *stored=[d mutableCopy];
+    stored[@"revision"]=NSUUID.UUID.UUIDString;
+    if (!SFWriteChecked(path,stored,0600,reason)) return NO;
+    if (![SFRead(path,owner) isEqual:stored])
         return SFWriteError(reason,@"文件已写入，但回读校验未通过，请重新打开设置确认",0);
     return YES;
 }
@@ -116,4 +127,59 @@ static inline NSString *SFSwapText(void) {
     if (!u.total) return @"当前已分配 0 MiB";
     return [NSString stringWithFormat:@"已用 %.1f / 已分配 %.1f MiB（%.1f%%）",
         u.used/1048576.,u.total/1048576.,100.*u.used/u.total];
+}
+
+static inline NSString *SFRevision(NSDictionary *raw) {
+    id r=raw[@"revision"];
+    if (![r isKindOfClass:NSString.class]) return @"";
+    return [[NSUUID alloc] initWithUUIDString:r].UUIDString ?: @"";
+}
+static inline BOOL SFFresh(NSDictionary *report) {
+    if (![report[@"ts"] isKindOfClass:NSNumber.class] || ![report[@"build"] isEqual:@"RH4"] ||
+        ![report[@"result"] isKindOfClass:NSString.class]) return NO;
+    NSTimeInterval age=NSDate.date.timeIntervalSince1970-[report[@"ts"] doubleValue];
+    return age>=0 && age<=180;
+}
+static inline NSString *SFTimeLabel(NSNumber *ts) {
+    if (![ts isKindOfClass:NSNumber.class]) return @"旧版备份";
+    NSDateFormatter *fmt=[NSDateFormatter new];
+    fmt.dateFormat=@"MM-dd HH:mm:ss";
+    return [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts.doubleValue]];
+}
+static inline NSString *SFEventText(NSDictionary *report, NSUInteger limit) {
+    NSMutableArray *out=[NSMutableArray array];
+    NSArray *events=report[@"events"];
+    if ([events isKindOfClass:NSArray.class]) for (NSDictionary *r in events) {
+        if (out.count>=limit) break;
+        if (![r isKindOfClass:NSDictionary.class] || ![r[@"label"] isKindOfClass:NSString.class]) continue;
+        [out addObject:[NSString stringWithFormat:@"%@ · %@",SFTimeLabel(r[@"ts"]),r[@"label"]]];
+    }
+    return out.count ? [out componentsJoinedByString:@"\n"] : @"暂无恢复或异常记录";
+}
+static inline NSDictionary *SFReadBackup(NSString *path,uid_t owner) {
+    NSDictionary *raw=SFRead(path,owner);
+    if (!SFConfig(raw) || [raw[@"enabled"] boolValue]) return nil;
+    if (raw[@"backupVersion"] && (![raw[@"backupVersion"] isEqual:@1] ||
+        ![raw[@"savedAt"] isKindOfClass:NSNumber.class])) return nil;
+    return raw;
+}
+static inline BOOL SFBackup(NSString *path,uid_t owner,NSArray *ids,NSString **reason) {
+    NSDictionary *base=SFPanelConfig(ids,NO);
+    if (!base || geteuid()!=owner) return SFWriteError(reason,@"无法备份无效名单或用户不匹配",0);
+    NSMutableDictionary *copy=[base mutableCopy];
+    copy[@"backupVersion"]=@1;
+    copy[@"savedAt"]=@((long long)NSDate.date.timeIntervalSince1970);
+    if (!SFWriteChecked(path,copy,0600,reason)) return NO;
+    if (![SFReadBackup(path,owner) isEqual:copy]) return SFWriteError(reason,@"备份回读失败",0);
+    return YES;
+}
+static inline BOOL SFUpdateList(NSString *path,NSString *undo,uid_t owner,NSArray *ids,BOOL enabled,NSString **reason) {
+    NSDictionary *next=SFPanelConfig(ids,enabled);
+    if (!next) return SFWriteError(reason,@"选择列表校验失败",0);
+    NSDictionary *old=SFConfig(SFRead(path,owner));
+    if ([old isEqual:next]) return YES;
+    if (old && ![old[@"protect_bids"] isEqual:ids]) {
+        if (!SFBackup(undo,owner,old[@"protect_bids"],reason)) return NO;
+    }
+    return SFSaveSelection(path,owner,ids,enabled,reason);
 }

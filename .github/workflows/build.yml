@@ -28,10 +28,12 @@ jobs:
         run: |
           clang -Wall -Werror tests/policy.c -o "$RUNNER_TEMP/policy"
           "$RUNNER_TEMP/policy"
-          clang -fobjc-arc -framework Foundation tests/config.m -o "$RUNNER_TEMP/check-config"
+          clang -fobjc-arc -framework Foundation -framework CoreFoundation tests/config.m -o "$RUNNER_TEMP/check-config"
           "$RUNNER_TEMP/check-config"
-          clang -fobjc-arc -framework Foundation tests/service.m -o "$RUNNER_TEMP/service"
+          clang -fobjc-arc -framework Foundation -framework CoreFoundation tests/service.m -o "$RUNNER_TEMP/service"
           "$RUNNER_TEMP/service"
+          clang -fobjc-arc -framework Foundation -framework CoreFoundation tests/three_apps.m -o "$RUNNER_TEMP/three"
+          "$RUNNER_TEMP/three"
           python3 tests/lifecycle.py
       - uses: actions/checkout@v5
         with:
@@ -72,7 +74,7 @@ jobs:
       - name: 上传交付工件
         uses: actions/upload-artifact@v4
         with:
-          name: SwapFix-071-RH3-20F66
+          name: SwapFix-071-RH4-20F66
           path: |
             packages/roothide/*.deb
             packages/roothide/payload.tar.gz
