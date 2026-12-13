@@ -18,10 +18,10 @@ env:
   SDK_REVISION: 0222fd5413cf4b9af096f37b4621afa2688572f7
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Test device, process policy and local configuration
@@ -33,14 +33,14 @@ jobs:
           clang -fobjc-arc -framework Foundation tests/service.m -o "$RUNNER_TEMP/service"
           "$RUNNER_TEMP/service"
           python3 tests/lifecycle.py
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: roothide/theos
           ref: ${{ env.THEOS_REVISION }}
           path: theos-roothide
           submodules: recursive
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: theos/sdks
           ref: ${{ env.SDK_REVISION }}
