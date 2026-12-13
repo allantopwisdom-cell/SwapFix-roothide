@@ -62,7 +62,7 @@ int main(void) {
         row.state=1; row.band=30; assert([SFSnapshot(on) containsString:@"不在空闲档"]);
         row.band=0;
         assert(!writes && !attempted && !leases.count && !lastError && !confirmed);
-        puts("RH4 read-only diagnostic cases passed, zero policy calls");
+        puts("RH5 read-only diagnostic cases passed, zero policy calls");
         protect(@[]); protect(@[@"org.example.other"]);
         assert(!writes && !leases.count);
         protect(selected);
@@ -92,7 +92,7 @@ int main(void) {
         assert(!leases.count && writes==3 && [history[0][@"code"] isEqual:@"identity"]);
         beginCycle(); row.band=0; protect(selected); row.band=100;
         reconcile(@[]);
-        assert(!leases.count && writes==4 && row.band==100 && [history[0][@"code"] isEqual:@"external"]);
+        assert(!leases.count && writes==4 && row.band==100 && [history[0][@"code"] isEqual:@"band"]);
         beginCycle(); row.band=0; row.state=3; protect(selected);
         assert(writes==4);
         row.state=1; protect(selected); row.data++;
@@ -116,6 +116,10 @@ int main(void) {
         NSMutableDictionary *r=[owned[@"records"][@"42"] mutableCopy];
         r[@"phase"]=@"prepared"; r[@"boot"]=bootID;
         NSDictionary *prepared=@{@"format":@4,@"records":@{@"42":r},@"events":@[]};
+        assert(loadCheckpoint((@{@"format":@4,@"records":@{},@"events":@[
+            @{@"code":@"external",@"slot":@3,@"ts":@1234}]})));
+        assert([eventLines()[0][@"label"] containsString:@"旧版记录"]);
+        assert(!loadCheckpoint((@{@"format":@6,@"records":@{},@"events":@[]})));
         assert(loadCheckpoint(prepared));
         beginCycle(); reconcile(@[]);
         assert(!leases.count && !confirmed && writes==7 && uncertain==1 && row.band==40);
@@ -155,8 +159,8 @@ int main(void) {
         assert(retryInterval(12,EPERM,NO,&failures)==60);
         assert(retryInterval(12,EPERM,NO,&failures)==60);
         assert(retryInterval(12,0,NO,&failures)==12 && !failures);
-        puts("RH4 bounded retry checks passed");
-        puts("RH4 checkpoint, restoration, external change, crash, legacy, reboot, bounded history and idle checks passed");
+        puts("RH5 bounded retry checks passed");
+        puts("RH5 checkpoint, restoration, external change, crash, legacy, reboot, bounded history and idle checks passed");
         unlink(journal.fileSystemRepresentation);
         puts("service simulation passed");
     }

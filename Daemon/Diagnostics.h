@@ -14,6 +14,7 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
     if (!valid) return @"未读到有效配置";
     NSArray *ids=valid[@"protect_bids"];
     if (!ids.count) return @"未选择 App";
+    probeScans++;
     SFEntry rows[65536/sizeof(SFEntry)];
     errno=0;
     int bytes=memctl(1,0,0,rows,sizeof(rows));
@@ -52,16 +53,18 @@ static NSString *SFDescribe(NSDictionary *config, NSMutableArray *details) {
         }
     }
     NSMutableArray *lines=[NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"RH4 只读采样 · 保护%@ · 已选 %lu",
+        [NSString stringWithFormat:@"RH5 只读采样 · 保护%@ · 已选 %lu",
             [valid[@"enabled"] boolValue]?@"开启":@"关闭",(unsigned long)ids.count]];
     NSUInteger index=0;
     for (NSString *bid in ids) {
         NSString *result=results[bid] ?: @"未匹配到主程序（可能未运行或无法识别）";
+        result=[result stringByAppendingFormat:@"\n%@",activityLine(bid)];
         [details addObject:result];
         [lines addObject:[NSString stringWithFormat:@"#%lu %@",(unsigned long)++index,result]];
     }
     if (results.count<ids.count && (pathMiss || infoMiss))
         [lines addObject:[NSString stringWithFormat:@"全表读取不完整，路径失败 %u，应用信息失败 %u。无法归因到指定 App。",pathMiss,infoMiss]];
+    [lines addObject:activityTotals()];
     return [lines componentsJoinedByString:@"\n"];
 }
 
@@ -71,6 +74,6 @@ static NSString *SFSnapshot(NSDictionary *config) { return SFDescribe(config,nil
 static NSDictionary *snapshotPayload(NSDictionary *raw) {
     NSMutableArray *items=[NSMutableArray array];
     NSString *text=SFDescribe(raw,items);
-    return @{@"text":text,@"items":items,@"revision":SFRevision(raw),
-             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH4"};
+    return @{@"text":text,@"activity":activityTotals(),@"items":items,@"revision":SFRevision(raw),
+             @"generation":NSUUID.UUID.UUIDString,@"build":@"RH5"};
 }

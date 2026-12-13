@@ -29,7 +29,10 @@ static BOOL validJournal(NSDictionary *d) {
 }
 static NSString *eventText(NSString *code) {
     NSDictionary *names=@{@"restored":@"插件已恢复至空闲档并回读",
-        @"external":@"档位或进程数据已变，未写回",
+        @"external":@"旧版记录，档位或进程数据已变，未写回",
+        @"band":@"档位已变，未写回",
+        @"data":@"进程数据已变，未写回",
+        @"both":@"档位和进程数据均已变，未写回",
         @"exited":@"原进程已退出，未写回",
         @"identity":@"进程身份已变，未写回",
         @"boot":@"上次开机的记录已失效",
@@ -43,7 +46,7 @@ static BOOL loadCheckpoint(NSDictionary *root) {
     NSDictionary *d=root;
     NSArray *events=@[];
     if (root[@"format"]) {
-        if (![root[@"format"] isEqual:@4]) return NO;
+        if (![root[@"format"] isEqual:@4] && ![root[@"format"] isEqual:@5]) return NO;
         d=root[@"records"];
         events=root[@"events"];
         if (![events isKindOfClass:NSArray.class] || events.count>6) return NO;
@@ -61,7 +64,7 @@ static BOOL loadCheckpoint(NSDictionary *root) {
     return YES;
 }
 static BOOL commitState(NSDictionary *d, NSArray *events) {
-    NSDictionary *package=@{@"format":@4,@"records":d,@"events":events ?: @[]};
+    NSDictionary *package=@{@"format":@5,@"records":d,@"events":events ?: @[]};
     if (!SFWrite(SFJournalPath,package,0600)) { lastError=EIO; return NO; }
     leases=[d mutableCopy];
     history=[events copy] ?: @[];
@@ -76,6 +79,7 @@ static void finishRecord(NSString *key, NSString *code) {
     [events insertObject:@{@"code":code,@"slot":slot,@"ts":@((long long)time(NULL))} atIndex:0];
     if (events.count>6) [events removeLastObject];
     if (commitState(d,events)) {
+        countAction(r[@"bid"],code);
         if ([code isEqual:@"restored"]) restored++;
         else if ([code isEqual:@"unknown"] || [code isEqual:@"unverified"]) uncertain++;
         else if (![code isEqual:@"rejected"]) released++;

@@ -51,6 +51,7 @@ static NSString *appID(int pid) {
 static BOOL current(int pid, SFEntry *e) {
     return memctl(1,pid,0,e,sizeof(*e))==(int)sizeof(*e) && e->pid==pid;
 }
+#include "Activity.h"
 #include "Recovery.h"
 #include "Diagnostics.h"
 static BOOL didWrite;
@@ -91,7 +92,10 @@ static void reconcile(NSArray *chosen) {
         if (!id0) { lastError=EACCES; continue; }
         if (id0!=[r[@"id"] unsignedLongLongValue]) { finishRecord(key,@"identity"); continue; }
         if (e.band!=SFBackground || e.data!=[r[@"data"] unsignedLongLongValue]) {
-            finishRecord(key,@"external"); continue;
+            BOOL bandChanged=e.band!=SFBackground;
+            BOOL dataChanged=e.data!=[r[@"data"] unsignedLongLongValue];
+            finishRecord(key,bandChanged ? (dataChanged ? @"both" : @"band") : @"data");
+            continue;
         }
         if (!SFEligible(e,YES)) continue;
         if (![appID(pid) isEqual:r[@"bid"]]) { lastError=EAGAIN; continue; }
@@ -104,6 +108,10 @@ static void protect(NSArray *chosen) {
     NSMutableSet *wanted=[NSMutableSet setWithArray:chosen];
     for (NSDictionary *r in leases.allValues) [wanted removeObject:r[@"bid"]];
     if (!wanted.count) return;
+    for (NSString *bid in wanted.allObjects)
+        if (cooldown(bid)) [wanted removeObject:bid];
+    if (!wanted.count) { skippedScans++; return; }
+    policyScans++;
     SFEntry rows[65536/sizeof(SFEntry)];
     errno=0;
     int bytes=memctl(1,0,0,rows,sizeof(rows));
@@ -134,6 +142,7 @@ static void protect(NSArray *chosen) {
                 lastError=EIO;
                 return;
             }
+            countAction(bid,@"adjusted");
             confirmed++;
         } else {
             finishRecord(key,didWrite ? @"unverified" : @"rejected");
@@ -176,7 +185,7 @@ static void status(NSString *message, BOOL active, BOOL force) {
     static NSTimeInterval wall;
     NSTimeInterval uptime=NSProcessInfo.processInfo.systemUptime;
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
-    NSDictionary *report=@{@"result":message,@"build":@"RH4",@"revision":revision ?: @"",
+    NSDictionary *report=@{@"result":message,@"build":@"RH5",@"revision":revision ?: @"",
         @"attempted":@(attempted),@"selected":@(selectedCount),@"confirmed":@(confirmed),
         @"pending":@(leases.count-(NSUInteger)confirmed),@"error":@(lastError),
         @"restoreAttempts":@(restoreAttempts),@"restored":@(restored),@"released":@(released),
@@ -185,6 +194,7 @@ static void status(NSString *message, BOOL active, BOOL force) {
     NSMutableDictionary *payload=[report mutableCopy];
     payload[@"ts"]=@((long long)now);
     if (!SFWrite(SFStatusPath,payload,0644)) { fprintf(stderr,"status write failed\n"); return; }
+    receiptWrites++;
     previous=report; saved=uptime; wall=now;
 }
 int main(int argc, char **argv) {
@@ -192,10 +202,10 @@ int main(int argc, char **argv) {
         if (argc==2 && !strcmp(argv[1],"--diagnose")) return requestSnapshot();
         if (argc==2 && !strcmp(argv[1],"--status")) {
             NSDictionary *r=SFRead(SFStatusPath,0);
-            printf("RH4 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
+            printf("RH5 target=%s %s\n",SFTarget()?"match":"mismatch",SFSwapText().UTF8String);
             if (!r) { puts("暂无服务回执"); return 1; }
-            if (![r[@"build"] isEqual:@"RH4"]) {
-                puts("非 RH4 回执，请检查服务是否已更新"); return 1;
+            if (![r[@"build"] isEqual:@"RH5"]) {
+                puts("非 RH5 回执，请检查服务是否已更新"); return 1;
             }
             if (!SFFresh(r)) { puts("回执过期，服务状态未知"); return 1; }
             printf("result=%s\nselected=%d confirmed=%d pending=%d error=%d age=%llds\n",
@@ -203,10 +213,10 @@ int main(int argc, char **argv) {
                 [r[@"confirmed"] intValue],[r[@"pending"] intValue],[r[@"error"] intValue],
                 (long long)time(NULL)-[r[@"ts"] longLongValue]);
             printf("attempted=%u (本轮新调整调用次数)\n",[r[@"attempted"] unsignedIntValue]);
-            printf("restoreAttempts=%u restored=%u released=%u uncertain=%u\n",
+            printf("restoreAttempts=%u restored=%u\nreleased=%u uncertain=%u\n",
                 [r[@"restoreAttempts"] unsignedIntValue],[r[@"restored"] unsignedIntValue],
                 [r[@"released"] unsignedIntValue],[r[@"uncertain"] unsignedIntValue]);
-            puts(SFEventText(r,3).UTF8String);
+            puts(SFEventText(r,6).UTF8String);
             return 0;
         }
         if (argc!=1 || !SFTarget() || geteuid()!=0) return 0;
@@ -222,6 +232,7 @@ int main(int argc, char **argv) {
         if (lstat([SFJournalPath fileSystemRepresentation],&st)==0)
             journalBlocked=!loadCheckpoint(SFRead(SFJournalPath,0));
         else if (errno!=ENOENT) journalBlocked=YES;
+        startedAt=tick();
         unsigned stable=0,failures=0;
         NSDictionary *prior=nil;
         signal(SIGTERM,stopService); signal(SIGINT,stopService);
@@ -231,12 +242,14 @@ int main(int argc, char **argv) {
         while (!stopping) {
             @autoreleasepool {
                 beginCycle();
+                policyCycles++;
                 NSDictionary *raw=SFRead(SFConfigPath,501);
                 NSDictionary *p=SFConfig(raw);
                 revision=SFRevision(raw);
                 selectedCount=[p[@"protect_bids"] count];
                 BOOL enabled=[p[@"enabled"] boolValue];
                 NSArray *chosen=enabled ? p[@"protect_bids"] : @[];
+                trackSelection(p[@"protect_bids"] ?: @[]);
                 reconcile(chosen);
                 protect(chosen);
                 struct stat configStat;
@@ -251,6 +264,7 @@ int main(int argc, char **argv) {
                 status(message,enabled || leases.count,NO);
                 if (stopping) break;
                 int seconds=intervalFor(enabled,leases.count>(NSUInteger)confirmed,fd>=0,changed,&stable);
+                if (fd>=0) seconds=coolingInterval(chosen,seconds);
                 if (fd>=0) seconds=retryInterval(seconds,lastError,configChanged,&failures);
                 waitCycle(&fd,&probe,seconds);
             }

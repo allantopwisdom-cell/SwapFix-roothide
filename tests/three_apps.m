@@ -8,7 +8,7 @@ static NSString *journal;
 #include <poll.h>
 #include <notify.h>
 static NSString *sampleFile,*selectionFile;
-#define SFProbeEvent "com.swapfix.rh071.snapshot.v4"
+#define SFProbeEvent "com.swapfix.rh071.snapshot.v5"
 #define SFProbeFile sampleFile
 #define SFConfigPath selectionFile
 static NSDictionary *readFixture(NSString *path,uid_t ignored) { return SFRead(path,getuid()); }
@@ -28,8 +28,8 @@ static int mock(uint32_t cmd,int pid,uint32_t flags,void *buf,size_t size) {
     if (!pid) { assert(cmd==1 && size>=sizeof(rows)); memcpy(buf,rows,sizeof(rows)); return sizeof(rows); }
     assert(pid>=42 && pid<=44);
     if (cmd==1) { memcpy(buf,&rows[pid-42],sizeof(SFEntry)); return sizeof(SFEntry); }
-    assert(cmd==2 && pid==42);
-    rows[0].band=((SFProperties *)buf)->band;
+    assert(cmd==2 && pid>=42 && pid<=44);
+    rows[pid-42].band=((SFProperties *)buf)->band;
     edits++;
     return 0;
 }
@@ -55,7 +55,7 @@ int main(void) {
         rows[0].state=0; rows[1].band=rows[2].band=40;
         beginCycle(); reconcile(@[]);
         assert(!leases.count && !restored && released==1 && edits==2 && !restoreAttempts);
-        assert([history[0][@"code"] isEqual:@"external"]);
+        assert([history[0][@"code"] isEqual:@"band"]);
         sampleFile=[journal stringByAppendingString:@".sample"];
         selectionFile=[journal stringByAppendingString:@".selection"];
         assert(SFSaveSelection(selectionFile,geteuid(),ids,NO,NULL));
@@ -73,8 +73,68 @@ int main(void) {
         close(fds[0]); close(fds[1]);
         unlink(sampleFile.fileSystemRepresentation);
         unlink(selectionFile.fileSystemRepresentation);
-        puts("RH4 rapid diagnostic requests delivered via pipe without policy changes");
+        puts("RH5 rapid diagnostic requests delivered via pipe without policy changes");
+        // A 19-second gap used to allow a second adjustment on the same slot.
+        // Leave the service clock independent of the host wall clock.
+        trackSelection(ids);
+        NSArray *one=@[ids[0]];
+        rows[0].state=1; rows[0].band=0;
+        beginCycle(); reconcile(one); protect(one);
+        assert(edits==3 && confirmed==1);
+        rows[0].band=0;
+        beginCycle(); reconcile(one); protect(one);
+        assert(!leases.count && released==1 && edits==3 && cooldown(ids[0])==60);
+        assert([history[0][@"code"] isEqual:@"band"]);
+        assert(coolingInterval(one,12)==60 && coolingInterval(ids,12)==12);
+        unsigned long long oldScans=policyScans;
+        testClock+=19;
+        trackSelection(@[ids[2],ids[0],ids[1]]);
+        beginCycle(); reconcile(one); protect(one);
+        assert(!attempted && !confirmed && policyScans==oldScans && skippedScans==1);
+        assert(cooldown(ids[0])==41 && coolingInterval(one,20)==41);
+        assert([SFSnapshot(SFPanelConfig(ids,YES)) containsString:@"冷却 41 秒"]);
+        assert([activityLine(ids[0]) containsString:@"上次释放"]);
+        // Independent second item can still be adjusted and restored immediately.
+        rows[1].state=1; rows[1].band=0;
+        beginCycle(); reconcile(ids); protect(ids);
+        assert(edits==4 && rows[1].band==40 && rows[0].band==0 && confirmed==1);
+        beginCycle(); reconcile(@[]);
+        assert(edits==5 && restored==1 && rows[1].band==0 && cooldown(ids[0])==41);
+        assert([activityLine(ids[1]) containsString:@"上次恢复"]);
+        testClock+=40.9;
+        beginCycle(); reconcile(one); protect(one);
+        assert(!attempted && cooldown(ids[0])==1);
+        testClock=160;
+        beginCycle(); reconcile(one); protect(one);
+        assert(attempted==1 && edits==6 && !cooldown(ids[0]));
+        rows[0].data++;
+        beginCycle(); reconcile(one); protect(one);
+        assert(released==1 && [history[0][@"code"] isEqual:@"data"]);
+        assert(!restoreAttempts && cooldown(ids[0])==180 && !leases.count && rows[0].band==40);
+        testClock+=180; rows[0].band=0;
+        beginCycle(); reconcile(one); protect(one);
+        assert(confirmed==1);
+        rows[0].data++; rows[0].band=0;
+        beginCycle(); reconcile(one);
+        assert([history[0][@"code"] isEqual:@"both"] && cooldown(ids[0])==600);
+        assert([activityLine(ids[0]) containsString:@"调整 3 · 释放 3（外部 3）"]);
+        testClock+=600;
+        beginCycle(); reconcile(one); protect(one);
+        rows[0].band=0;
+        beginCycle(); reconcile(one);
+        assert(cooldown(ids[0])==600);
+        testClock+=900;
+        beginCycle(); reconcile(one); protect(one);
+        rows[0].band=0;
+        beginCycle(); reconcile(one);
+        assert(cooldown(ids[0])==60);
+        assert(loadCheckpoint(SFRead(journal,getuid())));
+        assert(![snapshotPayload(SFPanelConfig(ids,YES)).description containsString:@"org.example"]);
+        trackSelection(@[]);
+        assert(!appStats.count && !cooldown(ids[0]));
+        puts("RH5 19-second replay blocked, independent restoration and 60/180/600 cooldown checks passed");
+        puts("RH5 separate band, data, combined events and session counter checks passed");
         unlink(journal.fileSystemRepresentation);
-        puts("RH4 three-app comparison: two routes to band 0 correctly distinguished");
+        puts("RH5 three-app comparison: two routes to band 0 correctly distinguished");
     }
 }
