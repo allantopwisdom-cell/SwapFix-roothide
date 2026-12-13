@@ -131,7 +131,9 @@ def main():
     assert bundle is not None, 'missing binary payload: prefs bundle'
     assert (0x100000C, 2) in macho_slices(bundle), 'bundle must contain arm64e slice'
     check_code(daemon,2)
-    check_code(bundle,8)
+    # The pinned roothide/theos instance/bundle.mk links bundles with -dynamiclib.
+    check_code(bundle,6)
+    assert b"/System/Library/PrivateFrameworks/Preferences.framework/Preferences" in bundle
     base='Library/PreferenceBundles/SwapFix.bundle/'
     info=plistlib.loads(data_norm[base+'Info.plist'])
     entry=plistlib.loads(data_norm['Library/PreferenceLoader/Preferences/SwapFix.plist'])['entry']

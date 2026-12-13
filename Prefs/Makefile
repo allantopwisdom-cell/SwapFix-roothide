@@ -5,7 +5,7 @@ SwapFix_FILES = SwapFixController.m SwapFixAppPicker.m
 SwapFix_CFLAGS = -fobjc-arc -I..
 SwapFix_LIBRARIES = roothide
 SwapFix_FRAMEWORKS = UIKit Foundation
-SwapFix_LDFLAGS = -Wl,-undefined,dynamic_lookup
+SwapFix_PRIVATE_FRAMEWORKS = Preferences
 SwapFix_INSTALL_PATH = /Library/PreferenceBundles
 SwapFix_CODESIGN_FLAGS = -S
 
