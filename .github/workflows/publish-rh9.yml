@@ -1,0 +1,53 @@
+name: Publish verified RH9 DEB
+on:
+  push:
+    branches: [publish-rh9-2.2.0]
+permissions:
+  contents: write
+concurrency: swapfix-release-rh9
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.repository == 'allantopwisdom-cell/SwapFix-roothide'
+    env:
+      GH_REPO: allantopwisdom-cell/SwapFix-roothide
+      SOURCE: f143eb3a44d3db51e630e30d22cb8b415a189fbc
+      TAG: v2.2.0-rh9
+      FILE: SwapFix-RH9.deb
+      SHA: 682c1dc241479661f9e9db8c54fcb08a295c35be6b42f526344a7ede1433653a
+    steps:
+      - name: Publish only the checked package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/contents/downloads/RH9/$FILE?ref=$SOURCE" --jq '.content' | base64 --decode > "$FILE"
+          echo "$SHA  $FILE" | sha256sum -c -
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag already exists. No changes made."
+              exit 1
+            fi
+            cat > notes.md <<'NOTES'
+          在 Assets 下载 **SwapFix-RH9.deb**。沿用 RH5 至 RH8 包标识及 PreferenceLoader 面板，需要 Python 3.8 及以上和 PreferenceLoader。升级前请结束旧的名单会话。
+
+          适配目标为 iPhone15,3 / iOS 16.5 (20F66)。通过 130 项离线测试，未完成真机验收。先运行 `swapfix-rh9 --check` 只读核对五档和九项参数。
+
+          容量按 5、8、16、24、32 个文件换算，仅当系统提供可写上限接口时可单独确认调整。普通发行内核预计没有该接口，届时仅可对照分配量。未实现禁止回收和强制整 App 换出。原有分配量高于目标时跳过缩容。
+
+          保护目标可选 50 至 99，空名单不启动。限时会话最长 30 分钟，系统可能拒绝请求或中断会话。冻结参数调整后短时间重启会暂停自动恢复。调整可能增加耗电、磁盘写入及后台重载，不能保证还原。
+
+          SHA-256 `682c1dc241479661f9e9db8c54fcb08a295c35be6b42f526344a7ede1433653a`
+          NOTES
+            gh release create "$TAG" "$FILE" --prerelease --target "$SOURCE" --title "SwapFix RH9 · 2.2.0+rh9 测试版" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,assets --jq '{url,isPrerelease,files:[.assets[].name]}'
+      - name: Check anonymous download and hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$FILE" -o check.deb
+          cmp check.deb "$FILE"
+          echo "$SHA  check.deb" | sha256sum -c -
