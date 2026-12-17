@@ -1,0 +1,53 @@
+name: Publish verified RH8 DEB
+on:
+  push:
+    branches: [publish-rh8-2.2.0]
+permissions:
+  contents: write
+concurrency: swapfix-release-rh8
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.repository == 'allantopwisdom-cell/SwapFix-roothide'
+    env:
+      GH_REPO: allantopwisdom-cell/SwapFix-roothide
+      SOURCE: d34fda045098fb5e8394128112dbe409cd01ba52
+      TAG: v2.2.0-rh8
+      FILE: SwapFix-RH8.deb
+      SHA: 58259e17d7371ed2e117efe44c667890140f2c89db3f632f4ab399a32b33a26d
+    steps:
+      - name: Publish only the checked package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/contents/downloads/RH8/$FILE?ref=$SOURCE" --jq '.content' | base64 --decode > "$FILE"
+          echo "$SHA  $FILE" | sha256sum -c -
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag already exists. No changes made."
+              exit 1
+            fi
+            cat > notes.md <<'NOTES'
+          在 Assets 下载 **SwapFix-RH8.deb**。沿用 RH5 至 RH7 包标识及 PreferenceLoader 面板，依赖 Python 3.8 及以上和 PreferenceLoader。升级前请退出旧的名单会话。
+
+          目标 iPhone15,3 / iOS 16.5 (20F66)。已通过 100 项离线测试，未完成真机验收。使用 `swapfix-rh8` 查看状态，`--sync` 同步并复核，`--retry` 单独确认重试失败项一次。系统可能继续拒绝写入。
+
+          可选第三方应用名单默认为空。使用 `--apps-start` 确认启动 30 分钟后台会话，`--apps-status` 查询，`--apps-stop` 提前停止。系统可挂起或终止会话，异常退出可能无法还原。调整可能增加耗电和后台重载。
+
+          仅显示系统 Swap 分配量、回收相关计数与整 App 换出标志。未实现内核扩容、禁止回收或强制整 App 换出。
+
+          SHA-256 `58259e17d7371ed2e117efe44c667890140f2c89db3f632f4ab399a32b33a26d`
+          NOTES
+            gh release create "$TAG" "$FILE" --prerelease --target "$SOURCE" --title "SwapFix RH8 · 2.2.0+rh8 测试版" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,assets --jq '{url,isPrerelease,files:[.assets[].name]}'
+      - name: Check anonymous download and hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$FILE" -o check.deb
+          cmp check.deb "$FILE"
+          echo "$SHA  check.deb" | sha256sum -c -
