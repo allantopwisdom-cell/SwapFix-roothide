@@ -22,7 +22,8 @@ jobs:
         run: |
           set -euo pipefail
           for file in SwapFix-RH6.deb SwapFix-RH6.zip SHA256SUMS; do
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/downloads/RH6/$file?ref=$SOURCE" > "$file"
+            echo "Checking $file"
+            gh api "repos/$GH_REPO/contents/downloads/RH6/$file?ref=$SOURCE" --jq '.content' | base64 --decode > "$file"
           done
           printf '%s\n' 'b24dfd7aa2d2abcf72796d07b42b9d0dde11dc072859afc13fec8aa2e9f96279  SwapFix-RH6.deb' 'cf3939fb639bf7244b842e84bf2baf055dab4a66cd119de3e7354886d09291fb  SwapFix-RH6.zip' > expected
           cmp expected SHA256SUMS
