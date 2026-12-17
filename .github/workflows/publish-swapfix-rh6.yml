@@ -1,0 +1,60 @@
+name: Publish SwapFix RH6 prerelease
+on:
+  push:
+    branches: [publish-rh6-2.2.0]
+permissions:
+  contents: write
+concurrency: publish-swapfix-rh6
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.repository == 'allantopwisdom-cell/SwapFix-roothide'
+    env:
+      GH_REPO: allantopwisdom-cell/SwapFix-roothide
+      SOURCE: 59a4f9bd5904441e714bdddcdec8295a2dd6befb
+      TAG: v2.2.0-rh6
+    steps:
+      - name: Verify the fixed RH6 binaries and publish once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in SwapFix-RH6.deb SwapFix-RH6.zip SHA256SUMS; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/downloads/RH6/$file?ref=$SOURCE" > "$file"
+          done
+          printf '%s\n' 'b24dfd7aa2d2abcf72796d07b42b9d0dde11dc072859afc13fec8aa2e9f96279  SwapFix-RH6.deb' 'cf3939fb639bf7244b842e84bf2baf055dab4a66cd119de3e7354886d09291fb  SwapFix-RH6.zip' > expected
+          cmp expected SHA256SUMS
+          sha256sum -c expected
+          unzip -p SwapFix-RH6.zip SwapFix-RH6.deb | cmp - SwapFix-RH6.deb
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag already exists. No changes made."
+              exit 1
+            fi
+            cat > notes.md <<'NOTES'
+          ## SwapFix RH6 · 独立扩展测试版
+
+          请在 Assets 中选择 **SwapFix-RH6.deb**，或下载 **SwapFix-RH6.zip** 后解压。两者提供相同的安装包。SHA256SUMS 供校验使用。
+
+          面向 iPhone15,3、iOS 16.5（20F66）和 RootHide Dopamine 3.0.13-30。沿用 RH5 包标识，支持直接升级。依赖 Python 3.8 或以上版本与 PreferenceLoader。
+
+          支持九项可选冻结与进程老化参数、按需同步和周期检查。命令 `swapfix-rh6` 查看状态，`swapfix-rh6 --sync` 交互核对并尝试同步。系统可能拒绝参数修改。
+
+          仅完成离线验证，未通过真机验收。更改可能影响续航和后台应用。未包含 Swap 扩容、禁止回收、强制整 App 换出或 Jetsam 应用名单维护。
+
+          [查看使用说明](https://github.com/allantopwisdom-cell/SwapFix-roothide/tree/59a4f9bd5904441e714bdddcdec8295a2dd6befb/downloads/RH6)
+          NOTES
+            gh release create "$TAG" SwapFix-RH6.deb SwapFix-RH6.zip SHA256SUMS --prerelease --target "$SOURCE" --title "SwapFix RH6 · 2.2.0+rh6 测试版" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,assets --jq '{url,isPrerelease,files:[.assets[].name]}'
+      - name: Verify anonymous downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in SwapFix-RH6.deb SwapFix-RH6.zip SHA256SUMS; do
+            curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$file" -o "$file.check"
+            cmp "$file" "$file.check"
+            echo "Verified public file $file"
+          done
