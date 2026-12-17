@@ -1,0 +1,53 @@
+name: Publish verified RH10 DEB
+on:
+  push:
+    branches: [publish-rh10-2.2.0]
+permissions:
+  contents: write
+concurrency: swapfix-release-rh10
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.repository == 'allantopwisdom-cell/SwapFix-roothide'
+    env:
+      GH_REPO: allantopwisdom-cell/SwapFix-roothide
+      SOURCE: fa345ba262a5327366698f795687605e306e5e52
+      TAG: v2.2.0-rh10
+      FILE: SwapFix-RH10.deb
+      SHA: daae221c1a9dc99aaaf3f4f148c8b3ca0097b50123e967063f924f51730ac84f
+    steps:
+      - name: Publish only the checked package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/contents/downloads/RH10/$FILE?ref=$SOURCE" --jq '.content' | base64 --decode > "$FILE"
+          echo "$SHA  $FILE" | sha256sum -c -
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag already exists. No changes made."
+              exit 1
+            fi
+            cat > notes.md <<'NOTES'
+          在 Assets 下载 **SwapFix-RH10.deb**。沿用 RH5 至 RH9 包标识及 PreferenceLoader 面板，依赖 Python 3.8 及以上和 PreferenceLoader。升级前请先结束旧名单会话。
+
+          目标为 iPhone15,3 / iOS 16.5 (20F66)。通过 142 项离线测试，未做真机验收。先运行 `swapfix-rh10 --check` 只读检查。
+
+          复用 gavin 的 SwapFix 2.2.0 中九项参数目标、原值表、演练判断及部分应用保护函数。冻结页数上限目标改为 2147483647。名单默认为空，后台会话可选择 30 分钟或持续运行至停止或中断，需手动确认。系统可能拒绝或终止会话，耗电、写入及应用重载可能增加。
+
+          未移植直接读写内核内存的部分。未实现禁止回收或强制整 App 换出。容量取决于设备已提供的可写上限接口，普通设备可能只能对照容量。参数目标与实际生效值请分别核对。
+
+          SHA-256 `daae221c1a9dc99aaaf3f4f148c8b3ca0097b50123e967063f924f51730ac84f`
+          NOTES
+            gh release create "$TAG" "$FILE" --prerelease --target "$SOURCE" --title "SwapFix RH10 · 2.2.0+rh10 测试版" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,assets --jq '{url,isPrerelease,files:[.assets[].name]}'
+      - name: Check anonymous download and hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$FILE" -o check.deb
+          cmp check.deb "$FILE"
+          echo "$SHA  check.deb" | sha256sum -c -
