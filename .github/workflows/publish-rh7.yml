@@ -1,0 +1,51 @@
+name: Publish verified RH7 DEB
+on:
+  push:
+    branches: [publish-rh7-2.2.0]
+permissions:
+  contents: write
+concurrency: swapfix-release-rh7
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.repository == 'allantopwisdom-cell/SwapFix-roothide'
+    env:
+      GH_REPO: allantopwisdom-cell/SwapFix-roothide
+      SOURCE: b35c0ad2731a3aa9d060a71d66bb47f496216524
+      TAG: v2.2.0-rh7
+      FILE: SwapFix-RH7.deb
+      SHA: 2ee308b4057a115cbf222b8a3987b8d9a876f1430f1b8b9bb0c4e43c49125701
+    steps:
+      - name: Publish only the checked package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/contents/downloads/RH7/$FILE?ref=$SOURCE" --jq '.content' | base64 --decode > "$FILE"
+          echo "$SHA  $FILE" | sha256sum -c -
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag already exists. No changes made."
+              exit 1
+            fi
+            cat > notes.md <<'NOTES'
+          选择 Assets 中的 **SwapFix-RH7.deb**。支持 RH5、RH6 原包标识升级。保留 PreferenceLoader 面板，新增按项恢复、应用名单前台会话和状态快照。依赖 Python 3.8 及以上和 PreferenceLoader。
+
+          适用目标为 iPhone15,3 / iOS 16.5 (20F66)。已完成 75 项离线测试，未通过真机验收。可用 `swapfix-rh7` 查询。系统可能拒绝调整。修改可能增加耗电、写入和应用重载。
+
+          容量为对照值，整 App 换出只显示状态。未包含内核 Swap 扩容、禁用回收、强制整 App 换出或常驻 Jetsam 保护。
+
+          SHA-256 `2ee308b4057a115cbf222b8a3987b8d9a876f1430f1b8b9bb0c4e43c49125701`
+          NOTES
+            gh release create "$TAG" "$FILE" --prerelease --target "$SOURCE" --title "SwapFix RH7 · 2.2.0+rh7 测试版" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json url,isPrerelease,assets --jq '{url,isPrerelease,files:[.assets[].name]}'
+      - name: Check anonymous download and hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$FILE" -o check.deb
+          cmp check.deb "$FILE"
+          echo "$SHA  check.deb" | sha256sum -c -
